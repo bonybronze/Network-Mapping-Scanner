@@ -67,13 +67,19 @@ impl NetworkDetector {
         runtime_token: String,
     ) -> Result<Self, ScannerError> {
         let timeout = Duration::from_secs(config.probe_timeout_seconds.max(1));
+        let local_http = server_probe_url.starts_with("http://");
         let client = |local_address| {
-            Client::builder()
+            let mut builder = Client::builder()
                 .danger_accept_invalid_certs(!verify_tls)
                 .connect_timeout(timeout)
                 .timeout(timeout)
-                .local_address(local_address)
-                .build()
+                .local_address(local_address);
+            if local_http {
+                builder = builder
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none());
+            }
+            builder.build()
         };
         Ok(Self {
             config,

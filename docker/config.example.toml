@@ -4,6 +4,7 @@
 # Target API server hostname
 c_server = "server.example.com"
 c_port = 9999
+server_scheme = "https"
 rate = 10000
 verify_tls = true
 scanner_path = "/usr/local/bin/masscan"

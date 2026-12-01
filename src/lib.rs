@@ -59,10 +59,11 @@ use uuid::Uuid;
 #[command(
     name = "scanner-rs",
     version,
-    about = "Network port scanner orchestrator"
+    about = "Network port scanner orchestrator",
+    after_help = "原生：scanner-rs --config ./config.toml --health-check\nDocker：docker compose exec scanner scanner-rs --config-source env --database /var/lib/network-mapping-scanner/scanner-state.sqlite3 --log-directory /var/log/network-mapping-scanner --health-check"
 )]
 struct Cli {
-    /// 配置来源：文件部署使用 file，Docker 使用 env
+    /// 配置来源：原生默认 file，Docker 默认 env，也可挂载 TOML 使用 file
     #[arg(long, value_enum, default_value = "file")]
     config_source: ConfigSource,
     /// Run a maintenance command instead of starting the scan loop
@@ -280,7 +281,35 @@ async fn run(cli: Cli, logging_guard: &crate::logging::LoggingGuard) -> Result<(
 
     tracing::debug!(config_source = ?cli.config_source, "configuration loaded and validated");
 
-    let server_origin = loaded.app.scanner.server_origin();
+    let deployment = config_check::DeploymentInfo {
+        kind: if std::env::var("NM_DEPLOYMENT").as_deref() == Ok("docker") {
+            "docker"
+        } else {
+            "native"
+        }
+        .into(),
+        config_source: match cli.config_source {
+            ConfigSource::File => "file",
+            ConfigSource::Env => "env",
+        }
+        .into(),
+        transport: if loaded.app.scanner.local_http() {
+            "local_http"
+        } else {
+            "https"
+        }
+        .into(),
+    };
+    println!(
+        "deployment={} config_source={} transport={} server={}",
+        deployment.kind,
+        deployment.config_source,
+        deployment.transport,
+        loaded.app.scanner.server_origin()
+    );
+    loaded.check.deployment = Some(deployment);
+
+    let server_origin = loaded.app.scanner.state_origin();
     if let Some(ScannerCommand::Module { command }) = cli.command.as_ref() {
         return execute_module_command(command, &loaded.app.modules, &server_origin).await;
     }
@@ -458,12 +487,8 @@ async fn run(cli: Cli, logging_guard: &crate::logging::LoggingGuard) -> Result<(
             ));
         }
         println!("HEALTH CHECKING");
-        let client = ServerHttpClient::new(
-            cfg.scanner.verify_tls,
-            cfg.scanner.runtime_token.clone(),
-            Duration::from_secs(cfg.scanner.connect_timeout_seconds),
-            Duration::from_secs(cfg.scanner.request_timeout_seconds),
-        )?;
+        let client =
+            ServerHttpClient::for_scanner(&cfg.scanner, cfg.scanner.runtime_token.clone())?;
         match health_check(&client, &cfg.scanner.task_url(true)).await {
             Ok(()) => {
                 log_event!(
@@ -496,12 +521,8 @@ async fn run(cli: Cli, logging_guard: &crate::logging::LoggingGuard) -> Result<(
     }
     let scanner_id = Uuid::parse_str(&cfg.scanner.scanner_id)
         .map_err(|error| ScannerError::Config(format!("invalid scanner.scanner_id: {error}")))?;
-    let server_client = ServerHttpClient::new(
-        cfg.scanner.verify_tls,
-        cfg.scanner.runtime_token.clone(),
-        Duration::from_secs(cfg.scanner.connect_timeout_seconds),
-        Duration::from_secs(cfg.scanner.request_timeout_seconds),
-    )?;
+    let server_client =
+        ServerHttpClient::for_scanner(&cfg.scanner, cfg.scanner.runtime_token.clone())?;
 
     nuclei_templates::prepare(&cfg.nuclei).await?;
     let module_registry = if cfg.modules.enabled {
@@ -869,17 +890,7 @@ async fn handle_identity(
 
     let scanner_id = id.expect("checked above");
     let registration_token = token.expect("checked above");
-    match register::register(
-        &loaded.app.scanner.c_server,
-        loaded.app.scanner.c_port,
-        loaded.app.scanner.verify_tls,
-        loaded.app.scanner.connect_timeout_seconds,
-        loaded.app.scanner.request_timeout_seconds,
-        scanner_id,
-        registration_token,
-    )
-    .await?
-    {
+    match register::register(&loaded.app.scanner, scanner_id, registration_token).await? {
         register::RegisterOutcome::Registered { runtime_token } => {
             loaded.app.scanner.scanner_id = scanner_id.to_owned();
             loaded.app.scanner.runtime_token = runtime_token;

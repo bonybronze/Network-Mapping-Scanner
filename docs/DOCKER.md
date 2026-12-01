@@ -25,7 +25,7 @@ chmod 0600 docker/.env
 
 编辑 `docker/.env`：`SCANNER_IMAGE` 填已批准版本或完整 digest，
 `NM__SCANNER__C_SERVER`、`NM__SCANNER__C_PORT` 指向服务端。
-上传地址默认从同一主机和端口生成，也可设置 `NM__UPLOAD__ENDPOINT`。
+上传地址默认从同一主机、端口和协议生成，也可设置 `NM__UPLOAD__ENDPOINT`。
 主机字段只填主机名/IP，不填协议、端口和路径；使用服务端的**实际对外入口**，例如代理后的域名与 443。跨主机不能填 `localhost`，也不能使用服务端 Compose 内部服务名 `server`。模板中的镜像占位版本必须替换。`cp` 仅用于首次安装，已有节点编辑原文件并保留数据卷。
 Docker 默认 `--config-source env`，Compose 通过 `env_file: ./.env` 注入参数，无需挂载 TOML。
 变量按 `NM__SECTION__FIELD` 映射到 `section.field`，数字/布尔按字段类型解析，数组使用 JSON。
@@ -36,7 +36,27 @@ Docker 默认 `--config-source env`，Compose 通过 `env_file: ./.env` 注入�
 私有 CA 可按 Compose 注释挂载完整可信 CA bundle；保留 `NM__SCANNER__VERIFY_TLS=true`。
 例如将包含所需公共 CA 与私有根 CA 的 PEM bundle 放在 `docker/runtime/ca-certificates.crt`，取消 Compose 对应挂载的注释。该绑定会替换容器的系统 CA bundle，应保留所需公共信任链，供服务端、模板更新和备用公网 IP 接口使用；无需复制服务端私钥。
 
-首次启动前确认镜像可拉取、服务端 HTTPS 从此主机可达、授权目标路由正确、数据卷独立，且节点内存/磁盘足够。镜像已有引擎和模板，不要覆盖整个 `/usr/local/bin` 或可写状态目录来“补装”工具。
+首次启动前确认镜像可拉取、服务端入口从此主机可达、授权目标路由正确、数据卷独立，且节点内存/磁盘足够。镜像已有引擎和模板，不要覆盖整个 `/usr/local/bin` 或可写状态目录来“补装”工具。
+
+## 连接协议
+
+跨主机或经 HTTPS 代理通信时使用默认的 `NM__SCANNER__SERVER_SCHEME=https`，并验证服务端证书。若服务端部署为同机本机 HTTP，Linux 的 scanner Compose 使用 host 网络，可配置如下。
+
+```dotenv
+NM__SCANNER__C_SERVER=127.0.0.1
+NM__SCANNER__C_PORT=9999
+NM__SCANNER__SERVER_SCHEME=http
+```
+
+端口填写服务端发布到宿主机的端口。HTTP 只允许回环 IP 字面量，注册和任务 API 使用同一个地址。如果显式配置上传地址，也要填写同一 HTTP 源，例如 `http://127.0.0.1:9999/api/scanner/result`。客户端在本机 HTTP 模式直连，禁止自动重定向。相同主机和端口切换协议时沿用已有身份和断点。挂载 TOML 的节点在 `[scanner]` 设置 `server_scheme`，并同步 `[upload] endpoint`。
+
+CLI 在启动或健康检查时显示 `deployment`、`config_source` 和 `transport`。镜像声明 `NM_DEPLOYMENT=docker`，扫描端通过心跳让服务端管理员看到相同信息。
+
+```sh
+docker compose exec scanner scanner-rs --config-source env \
+  --database /var/lib/network-mapping-scanner/scanner-state.sqlite3 \
+  --log-directory /var/log/network-mapping-scanner --health-check
+```
 
 ## 权限、网络与状态
 

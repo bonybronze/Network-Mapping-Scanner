@@ -1,6 +1,6 @@
 use crate::error::{ScannerError, ServerError};
 use crate::http_client::{ServerHttpClient, response_error, response_json};
-use std::time::Duration;
+use crate::types::ScannerConfig;
 
 #[derive(Debug, serde::Serialize)]
 struct RegisterRequest {
@@ -18,27 +18,23 @@ pub(crate) enum RegisterOutcome {
 }
 
 pub(crate) async fn register(
-    c_server: &str,
-    c_port: i64,
-    verify_tls: bool,
-    connect_timeout_seconds: u64,
-    request_timeout_seconds: u64,
+    scanner: &ScannerConfig,
     scanner_id: &str,
     token: &str,
 ) -> Result<RegisterOutcome, ScannerError> {
-    let url = format!("https://{}:{}/api/scanner/register", c_server, c_port);
+    let url = format!("{}/api/scanner/register", scanner.server_origin());
     let body = RegisterRequest {
         scanner_id: scanner_id.to_string(),
     };
 
-    tracing::debug!(url, scanner_id, verify_tls, "starting scanner registration");
+    tracing::debug!(
+        url,
+        scanner_id,
+        verify_tls = scanner.verify_tls,
+        "starting scanner registration"
+    );
 
-    let client = ServerHttpClient::new(
-        verify_tls,
-        token.to_owned(),
-        Duration::from_secs(connect_timeout_seconds),
-        Duration::from_secs(request_timeout_seconds),
-    )?;
+    let client = ServerHttpClient::for_scanner(scanner, token.to_owned())?;
 
     let response = client.post_json(&url, &body, "register scanner").await?;
 

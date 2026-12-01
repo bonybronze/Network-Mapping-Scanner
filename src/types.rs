@@ -699,6 +699,8 @@ impl Default for MasscanConfig {
 pub(crate) struct ScannerConfig {
     pub(crate) c_server: String,
     pub(crate) c_port: i64,
+    #[serde(default)]
+    pub(crate) server_scheme: ServerScheme,
     pub(crate) rate: i64,
     #[serde(default)]
     pub(crate) verify_tls: bool,
@@ -728,22 +730,51 @@ pub(crate) struct ScannerConfig {
     pub(crate) lease_safety_margin_seconds: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ServerScheme {
+    #[default]
+    Https,
+    Http,
+}
+
 impl ScannerConfig {
     pub(crate) fn server_origin(&self) -> String {
         format!(
-            "https://{}:{}",
-            self.c_server
-                .trim()
-                .trim_end_matches('.')
-                .to_ascii_lowercase(),
-            self.c_port
+            "{}://{}",
+            if self.local_http() { "http" } else { "https" },
+            self.server_authority()
         )
+    }
+
+    pub(crate) fn local_http(&self) -> bool {
+        self.server_scheme == ServerScheme::Http
+    }
+
+    // Preserve the existing SQLite origin key when the same loopback listener
+    // switches its transport. Configuration validation restricts HTTP to IP literals.
+    pub(crate) fn state_origin(&self) -> String {
+        format!("https://{}", self.server_authority())
+    }
+
+    fn server_authority(&self) -> String {
+        let host = self
+            .c_server
+            .trim()
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        if host.parse::<std::net::Ipv6Addr>().is_ok() {
+            format!("[{host}]:{}", self.c_port)
+        } else {
+            format!("{host}:{}", self.c_port)
+        }
     }
 
     pub(crate) fn task_url(&self, dry_run: bool) -> String {
         let mut url = format!(
-            "https://{}:{}/api/task/apply?scannerid={}",
-            self.c_server, self.c_port, self.scanner_id
+            "{}/api/task/apply?scannerid={}",
+            self.server_origin(),
+            self.scanner_id
         );
         if dry_run {
             url.push_str("&dryrun=true");
@@ -753,8 +784,9 @@ impl ScannerConfig {
 
     pub(crate) fn current_task_url(&self, task_id: Option<Uuid>) -> String {
         let mut url = format!(
-            "https://{}:{}/api/task/current?scannerid={}",
-            self.c_server, self.c_port, self.scanner_id
+            "{}/api/task/current?scannerid={}",
+            self.server_origin(),
+            self.scanner_id
         );
         if let Some(task_id) = task_id {
             url.push_str("&taskid=");
@@ -764,45 +796,39 @@ impl ScannerConfig {
     }
 
     pub(crate) fn heartbeat_url(&self) -> String {
-        format!(
-            "https://{}:{}/api/scanner/heartbeat",
-            self.c_server, self.c_port
-        )
+        format!("{}/api/scanner/heartbeat", self.server_origin())
     }
 
     pub(crate) fn runtime_configuration_url(&self) -> String {
         format!(
-            "https://{}:{}/api/scanner/runtime-config?scannerid={}",
-            self.c_server, self.c_port, self.scanner_id
+            "{}/api/scanner/runtime-config?scannerid={}",
+            self.server_origin(),
+            self.scanner_id
         )
     }
 
     pub(crate) fn public_ip_url(&self) -> String {
         format!(
-            "https://{}:{}/api/scanner/network/public-ip?scannerid={}",
-            self.c_server, self.c_port, self.scanner_id
+            "{}/api/scanner/network/public-ip?scannerid={}",
+            self.server_origin(),
+            self.scanner_id
         )
     }
 
     pub(crate) fn maintenance_url(&self) -> String {
         format!(
-            "https://{}:{}/api/scanner/maintenance?scannerid={}",
-            self.c_server, self.c_port, self.scanner_id
+            "{}/api/scanner/maintenance?scannerid={}",
+            self.server_origin(),
+            self.scanner_id
         )
     }
 
     pub(crate) fn task_failure_url(&self) -> String {
-        format!(
-            "https://{}:{}/api/scanner/task/fail",
-            self.c_server, self.c_port
-        )
+        format!("{}/api/scanner/task/fail", self.server_origin())
     }
 
     pub(crate) fn task_cancelled_url(&self) -> String {
-        format!(
-            "https://{}:{}/api/scanner/task/cancelled",
-            self.c_server, self.c_port
-        )
+        format!("{}/api/scanner/task/cancelled", self.server_origin())
     }
 }
 
@@ -924,6 +950,7 @@ mod tests {
     #[test]
     fn task_url_contains_scanner_identity_and_dry_run_flag() {
         let config = ScannerConfig {
+            server_scheme: super::ServerScheme::Https,
             c_server: "scanner.example".into(),
             c_port: 443,
             rate: 1_000,
@@ -1103,6 +1130,6 @@ mod tests {
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub(crate) struct UploadConfig {
-    /// Full HTTPS URL where scan results are POSTed as JSON.
+    /// Full URL where scan results are POSTed as JSON.
     pub(crate) endpoint: String,
 }
