@@ -48,7 +48,7 @@ NM__SCANNER__C_PORT=9999
 NM__SCANNER__SERVER_SCHEME=http
 ```
 
-端口填写服务端发布到宿主机的端口。HTTP 只允许回环 IP 字面量，注册和任务 API 使用同一个地址。如果显式配置上传地址，也要填写同一 HTTP 源，例如 `http://127.0.0.1:9999/api/scanner/result`。客户端在本机 HTTP 模式直连，禁止自动重定向。相同主机和端口切换协议时沿用已有身份和断点。挂载 TOML 的节点在 `[scanner]` 设置 `server_scheme`，并同步 `[upload] endpoint`。
+端口填写服务端发布到宿主机的端口。HTTP 只允许回环 IP 字面量，注册、任务与诊断 API 使用同一个地址。如果显式配置上传地址，也要填写同一 HTTP 源，例如 `http://127.0.0.1:9999/api/scanner/result`。客户端在本机 HTTP 模式直连，禁止自动重定向。相同主机和端口切换协议时沿用已有身份、诊断队列和上传断点。挂载 TOML 的节点在 `[scanner]` 设置 `server_scheme`，并同步 `[upload] endpoint`。
 
 CLI 在启动或健康检查时显示 `deployment`、`config_source` 和 `transport`。镜像声明 `NM_DEPLOYMENT=docker`，扫描端通过心跳让服务端管理员看到相同信息。
 

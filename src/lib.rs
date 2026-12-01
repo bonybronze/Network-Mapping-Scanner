@@ -561,7 +561,7 @@ async fn run(cli: Cli, logging_guard: &crate::logging::LoggingGuard) -> Result<(
     let diagnostics_runtime = diagnostics::DiagnosticsRuntime::start(
         logging_guard.directory(),
         &cli.database,
-        server_origin.clone(),
+        &cfg.scanner,
         scanner_id,
         server_client.clone(),
         connection_rx.clone(),

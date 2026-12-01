@@ -6,6 +6,7 @@ mod store;
 use crate::{
     http_client::{ServerHttpClient, response_error},
     reconnect::{Backoff, ConnectionState, RetryPolicy},
+    types::ScannerConfig,
 };
 use chrono::Utc;
 use files::LogDirectory;
@@ -205,7 +206,7 @@ impl DiagnosticsRuntime {
     pub async fn start(
         directory: &Path,
         database: &Path,
-        origin: String,
+        config: &ScannerConfig,
         scanner: Uuid,
         client: ServerHttpClient,
         connection: watch::Receiver<ConnectionState>,
@@ -213,9 +214,10 @@ impl DiagnosticsRuntime {
     ) -> Result<Self> {
         let store = Store::open(
             database.with_extension("diagnostics.sqlite3"),
-            &origin,
+            &config.state_origin(),
             scanner,
         )?;
+        let transport_origin = config.server_origin();
         let unclean = store.session_start()?;
         let spool = database.with_extension("diagnostics-spool");
         tokio::fs::create_dir_all(&spool).await?;
@@ -263,7 +265,7 @@ impl DiagnosticsRuntime {
         }
         let events_store = store.clone();
         let events_client = client.clone();
-        let events_origin = origin.clone();
+        let events_origin = transport_origin.clone();
         let events_connection = connection.clone();
         let events_shutdown = shutdown.clone();
         let server_enabled = handle.server_enabled.clone();
@@ -286,7 +288,7 @@ impl DiagnosticsRuntime {
                 store: worker_store,
                 directory,
                 spool,
-                origin,
+                origin: transport_origin,
                 scanner,
                 client,
                 connection,
