@@ -467,7 +467,7 @@ pub(crate) struct ServiceDetectionConfig {
     pub(crate) web_content: WebContentConfig,
     /// Local opt-in for read-only XMRig summaries on identified web endpoints.
     pub(crate) xmrig_summary: bool,
-    /// Additional TLS handshakes require explicit local opt-in.
+    /// Bounded TLS fingerprint collection can be disabled locally.
     pub(crate) jarm: JarmConfig,
 }
 
@@ -483,7 +483,7 @@ pub(crate) struct JarmConfig {
 impl Default for JarmConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             concurrency: 4,
             probe_timeout_seconds: 3,
             max_stage_seconds: 60,
