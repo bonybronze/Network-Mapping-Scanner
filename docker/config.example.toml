@@ -35,6 +35,12 @@ max_result_bytes = 65536
 # Opt in to the read-only XMRig summary request on detected HTTP(S) services.
 xmrig_summary = false
 
+[service_detection.jarm]
+enabled = true
+concurrency = 4
+probe_timeout_seconds = 3
+max_stage_seconds = 60
+
 [dns]
 enabled = true
 record_types = ["A", "AAAA", "CNAME", "NS", "MX", "PTR", "SRV", "TXT", "CAA", "SOA", "SVCB", "HTTPS"]

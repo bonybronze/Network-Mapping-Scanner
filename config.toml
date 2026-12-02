@@ -45,10 +45,10 @@ max_result_bytes = 65536
 # Opt in to the read-only XMRig summary request on detected HTTP(S) services.
 xmrig_summary = false
 
-# Optional active TLS fingerprinting: 10 extra connections per observed TLS endpoint.
+# Active TLS fingerprinting: up to 10 extra connections per observed TLS endpoint.
 # Local and remote configuration must both allow collection.
 [service_detection.jarm]
-enabled = false
+enabled = true
 concurrency = 4
 probe_timeout_seconds = 3
 max_stage_seconds = 60

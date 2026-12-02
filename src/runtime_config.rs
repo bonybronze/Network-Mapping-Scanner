@@ -468,7 +468,7 @@ mod tests {
 mod jarm_tests {
     use super::*;
     #[tokio::test]
-    async fn jarm_needs_local_opt_in_and_respects_remote_disable_or_legacy_absence() {
+    async fn jarm_respects_local_and_remote_disable_or_legacy_absence() {
         for (local_enabled, remote_enabled, expected) in [
             (false, Some(true), false),
             (true, Some(true), true),

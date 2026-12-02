@@ -540,7 +540,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(!crate::types::JarmConfig::default().enabled);
+        assert!(crate::types::JarmConfig::default().enabled);
     }
     #[tokio::test]
     async fn deadline_and_cancellation_stop_inflight_connections() {
