@@ -1,4 +1,4 @@
-//! Process-level shutdown tests against a local TLS control-server fixture.
+//! Process-level tests against a local scanner control-server fixture.
 #![cfg(unix)]
 
 use std::{
@@ -18,7 +18,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(204); self.end_headers()
     def do_POST(self):
-        self.rfile.read(int(self.headers.get('Content-Length', '0')))
+        payload = self.rfile.read(int(self.headers.get('Content-Length', '0')))
         if self.path == '/api/scanner/heartbeat':
             path = pathlib.Path(marker)
             count = int(path.read_text() or '0') + 1 if path.exists() else 1
@@ -35,7 +35,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             status = 401 if mode == 'reject' else 200
-            body = json.dumps({'command': None, 'lease': None}).encode()
+            response = {'command': None, 'lease': None}
+            if mode == 'diagnostics-http':
+                response['diagnostics_enabled'] = True
+                response['diagnostic_requests'] = [{
+                    'job_id': '019c0000-0000-7000-8000-000000000002',
+                    'type': 'list_logs', 'protocol_version': 1, 'source_file_ids': [],
+                    'expires_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 60)),
+                }]
+            body = json.dumps(response).encode()
+        elif self.path == '/api/scanner/diagnostics/events':
+            confirmed = [event['fields']['event_id'] for event in json.loads(payload)['events']]
+            status, body = 200, json.dumps({'confirmed': confirmed}).encode()
+        elif self.path == '/api/scanner/diagnostics/manifest':
+            manifest = pathlib.Path(marker).with_name('diagnostics-manifest')
+            temporary = manifest.with_suffix('.tmp')
+            temporary.write_bytes(payload)
+            temporary.replace(manifest)
+            status, body = 200, b'{}'
         else:
             status, body = 200, b'{}'
         self.send_response(status)
@@ -43,9 +60,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-ctx.load_cert_chain(cert, key)
-server.socket = ctx.wrap_socket(server.socket, server_side=True)
+if mode != 'diagnostics-http':
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
 print(server.server_address[1], flush=True)
 server.serve_forever()
 "#;
@@ -54,6 +72,7 @@ struct Fixture {
     root: PathBuf,
     server: Child,
     scanner: Child,
+    port: u16,
 }
 
 impl Fixture {
@@ -79,12 +98,18 @@ impl Fixture {
             .read_line(&mut port)
             .unwrap();
         let port: u16 = port.trim().parse().expect("fixture did not start");
+        let scheme = if mode == "diagnostics-http" {
+            "http"
+        } else {
+            "https"
+        };
         // Keep this fixture independent of deployment examples: Docker builds
         // replace config.toml with their own public defaults before testing.
         let config = format!(
             r#"[scanner]
 c_server = "127.0.0.1"
 c_port = {port}
+server_scheme = "{scheme}"
 rate = 1000
 verify_tls = false
 scanner_path = "/bin/true"
@@ -108,7 +133,7 @@ enabled = false
 enabled = false
 
 [upload]
-endpoint = "https://127.0.0.1:{port}/api/scanner/result"
+endpoint = "{scheme}://127.0.0.1:{port}/api/scanner/result"
 "#
         );
         fs::write(root.join("config.toml"), config).unwrap();
@@ -127,6 +152,7 @@ endpoint = "https://127.0.0.1:{port}/api/scanner/result"
             root,
             server,
             scanner,
+            port,
         }
     }
 
@@ -253,4 +279,54 @@ fn runtime_storage_failure_exits_with_failure() {
         !status.success(),
         "storage failure must fail the process: {log}"
     );
+}
+
+#[test]
+fn local_http_diagnostics_delivers_pending_events_and_log_manifests() {
+    let mut fixture = Fixture::start("diagnostics-http");
+    fixture.wait_for_heartbeat();
+
+    // Simulate a queued event from HTTPS on the same address before a switch to HTTP.
+    let db =
+        rusqlite::Connection::open(fixture.root.join("scanner-state.diagnostics.sqlite3")).unwrap();
+    db.busy_timeout(Duration::from_secs(3)).unwrap();
+    let scope = format!(
+        "https://127.0.0.1:{}|019c0000-0000-7000-8000-000000000001",
+        fixture.port
+    );
+    let event_id = uuid::Uuid::now_v7().to_string();
+    let payload = serde_json::json!({"level": "ERROR", "fields": {"event_id": event_id}});
+    db.execute(
+        "INSERT INTO outbox(scope,id,payload,level) VALUES(?1,?2,?3,'ERROR')",
+        rusqlite::params![scope, event_id, payload.to_string()],
+    )
+    .unwrap();
+
+    let manifest = fixture.root.join("diagnostics-manifest");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let pending: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM outbox WHERE scope=?1 AND id=?2)",
+                rusqlite::params![scope, event_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if !pending && manifest.is_file() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline && fixture.scanner.try_wait().unwrap().is_none(),
+            "diagnostics did not send the stored event and manifest over HTTP: {}",
+            fixture.log()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+    assert_eq!(manifest["job_id"], "019c0000-0000-7000-8000-000000000002");
+    assert_eq!(
+        unsafe { libc::kill(fixture.scanner.id() as i32, libc::SIGINT) },
+        0
+    );
+    assert!(fixture.wait().success(), "{}", fixture.log());
 }

@@ -3,6 +3,7 @@
 c_server = "example.com"
 # Target API server port
 c_port = 443
+server_scheme = "https"
 # Masscan packet rate
 rate = 10000
 # Verify TLS certificates (set to false for self-signed certs)

@@ -111,6 +111,6 @@ RUN printf 'scanner-version=%s\nscanner-commit=%s\narchitecture=%s\nrust=1.99.0\
 RUN printf 'nuclei-templates-version=%s\nnuclei-templates-commit=%s\n' "$NUCLEI_TEMPLATES_VERSION" "$NUCLEI_TEMPLATES_REVISION" >> BUILD-INFO
 # Existing shutdown handling listens for SIGINT; use the same signal in Compose.
 STOPSIGNAL SIGINT
-ENV XDG_CONFIG_HOME=/var/lib/network-mapping-scanner/config XDG_CACHE_HOME=/var/lib/network-mapping-scanner/cache
+ENV XDG_CONFIG_HOME=/var/lib/network-mapping-scanner/config XDG_CACHE_HOME=/var/lib/network-mapping-scanner/cache NM_DEPLOYMENT=docker
 ENTRYPOINT ["scanner-rs"]
 CMD ["--config-source", "env", "--database", "/var/lib/network-mapping-scanner/scanner-state.sqlite3", "--state-file", "/var/lib/network-mapping-scanner/scanner-state.json", "--log-directory", "/var/log/network-mapping-scanner"]

@@ -66,15 +66,13 @@ fn load_env_pairs(
         pairs,
         crate::config_check::environment_field_allowed,
     )?;
-    if value["upload"]["endpoint"].as_str() == Some("") {
-        let host = value["scanner"]["c_server"].as_str().unwrap_or("");
-        let port = value["scanner"]["c_port"].as_i64().unwrap_or(0);
-        value["upload"]["endpoint"] =
-            serde_json::Value::String(format!("https://{host}:{port}/api/scanner/result"));
-    }
-    let app: AppConfig = serde_json::from_value(value.clone()).map_err(|_| {
+    let mut app: AppConfig = serde_json::from_value(value.clone()).map_err(|_| {
         ScannerError::Config("environment configuration has invalid field types".into())
     })?;
+    if app.upload.endpoint.is_empty() {
+        app.upload.endpoint = format!("{}/api/scanner/result", app.scanner.server_origin());
+        value["upload"]["endpoint"] = app.upload.endpoint.clone().into();
+    }
     validate(&app)?;
     let check = crate::config_check::inspect_scanner(&value)
         .map_err(|_| ScannerError::Config("cannot inspect environment configuration".into()))?;
@@ -163,6 +161,32 @@ fn atomic_write(path: &str, contents: &[u8]) -> Result<(), ScannerError> {
 }
 
 fn validate(cfg: &AppConfig) -> Result<(), ScannerError> {
+    let scanner = &cfg.scanner;
+    if scanner.local_http() {
+        let host = scanner
+            .c_server
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        if !host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+        {
+            return Err(ScannerError::Config(
+                "scanner.server_scheme=http requires a loopback IP literal".into(),
+            ));
+        }
+        let origin = reqwest::Url::parse(&scanner.server_origin())
+            .map_err(|_| ScannerError::Config("invalid local HTTP server origin".into()))?;
+        let endpoint = reqwest::Url::parse(&cfg.upload.endpoint)
+            .map_err(|_| ScannerError::Config("invalid local HTTP upload endpoint".into()))?;
+        if origin.origin() != endpoint.origin()
+            || !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+        {
+            return Err(ScannerError::Config("upload.endpoint must use the same loopback HTTP origin as scanner.c_server and scanner.c_port".into()));
+        }
+    }
     cfg.service_detection
         .jarm
         .validate()
@@ -173,7 +197,11 @@ fn validate(cfg: &AppConfig) -> Result<(), ScannerError> {
             cfg.scanner.c_server.is_empty(),
             "must not be empty",
         ),
-        ("scanner.c_port", cfg.scanner.c_port <= 0, "must be > 0"),
+        (
+            "scanner.c_port",
+            !(1..=65535).contains(&cfg.scanner.c_port),
+            "must be between 1 and 65535",
+        ),
         (
             "scanner.rate",
             cfg.scanner.rate <= 0 || cfg.scanner.rate > i64::from(i32::MAX),
@@ -433,6 +461,37 @@ mod tests {
         );
         assert!(!config.has_legacy_secret());
         config.clear_legacy_identity().unwrap();
+    }
+
+    #[test]
+    fn local_http_requires_a_loopback_origin_and_preserves_state() {
+        let settings = |host: &str| {
+            [
+                ("NM__SCANNER__C_SERVER".into(), host.into()),
+                ("NM__SCANNER__SERVER_SCHEME".into(), "http".into()),
+            ]
+        };
+        let config = load_env_pairs(settings("127.0.0.1")).unwrap().app;
+        assert_eq!(config.scanner.server_origin(), "http://127.0.0.1:9999");
+        assert_eq!(config.scanner.state_origin(), "https://127.0.0.1:9999");
+        assert_eq!(
+            config.upload.endpoint,
+            "http://127.0.0.1:9999/api/scanner/result"
+        );
+        let ipv6 = load_env_pairs(settings("::1")).unwrap().app;
+        assert_eq!(
+            ipv6.scanner.heartbeat_url(),
+            "http://[::1]:9999/api/scanner/heartbeat"
+        );
+        assert!(load_env_pairs(settings("192.0.2.1")).is_err());
+        assert!(load_env_pairs(settings("localhost")).is_err());
+        assert!(
+            load_env_pairs(settings("127.0.0.1").into_iter().chain([(
+                "NM__UPLOAD__ENDPOINT".into(),
+                "http://192.0.2.1:9999/api/scanner/result".into(),
+            )]))
+            .is_err()
+        );
     }
     #[test]
     fn environment_refuses_the_example_server_or_invalid_boolean() {

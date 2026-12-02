@@ -21,17 +21,53 @@ pub(crate) struct ServerHttpClient {
 }
 
 impl ServerHttpClient {
+    pub(crate) fn for_scanner(
+        scanner: &crate::types::ScannerConfig,
+        token: String,
+    ) -> Result<Self, ServerError> {
+        Self::build(
+            scanner.verify_tls,
+            token,
+            Duration::from_secs(scanner.connect_timeout_seconds),
+            Duration::from_secs(scanner.request_timeout_seconds),
+            scanner.local_http(),
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn new(
         verify_tls: bool,
         runtime_token: String,
         connect_timeout: Duration,
         request_timeout: Duration,
     ) -> Result<Self, ServerError> {
-        let client = Client::builder()
+        Self::build(
+            verify_tls,
+            runtime_token,
+            connect_timeout,
+            request_timeout,
+            false,
+        )
+    }
+
+    fn build(
+        verify_tls: bool,
+        runtime_token: String,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+        local_http: bool,
+    ) -> Result<Self, ServerError> {
+        let mut builder = Client::builder()
             .user_agent(USER_AGENT)
             .danger_accept_invalid_certs(!verify_tls)
             .connect_timeout(connect_timeout)
-            .timeout(request_timeout)
+            .timeout(request_timeout);
+        if local_http {
+            builder = builder
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none());
+        }
+        let client = builder
             .build()
             .map_err(|error| ServerError::ClientBuild(error.to_string()))?;
         Ok(Self {

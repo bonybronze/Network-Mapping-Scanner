@@ -34,6 +34,15 @@ pub struct ConfigCheck {
     pub items: Vec<ConfigIssue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub public_fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) deployment: Option<DeploymentInfo>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct DeploymentInfo {
+    pub(crate) kind: String,
+    pub(crate) config_source: String,
+    pub(crate) transport: String,
 }
 
 impl ConfigCheck {
@@ -44,6 +53,7 @@ impl ConfigCheck {
             checked_at: Utc::now(),
             items: Vec::new(),
             public_fields: Vec::new(),
+            deployment: None,
         };
         for field in required {
             if lookup(raw, field).is_none() {
