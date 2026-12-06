@@ -276,6 +276,10 @@ probe_timeout_seconds = 5
 
 ## 服务产品识别
 
+普通 Web 技术栈由服务端依据已上传的 HTTP 响应异步识别。需要开启服务识别，已有响应可用于规则回填。
+网页内容富化上传的 `web_assets` 为 favicon、JS 和落地页等网页资产提供证据。
+[技术栈识别与查询](https://github.com/wshijiang/network-mapping/blob/main/docs/WEB_DETECTION.md)
+
 扫描器继续上传 `http`、`https`、`tls`、`ssh` 等既有 `service` 协议结果及其原始观察。扫描器为同一端点的已执行探测保留有预算的补充观察。配套服务端规则 v8 将 C2 部署候选和 XMRig 服务声明写入 `products[]`，通过 `product_identification` 返回判定状态。Web 技术栈和旧 C2 指纹继续由服务端处理。
 
 扫描器负责采集和上传，产品匹配由服务端完成。服务端规则支持 XMRig 软件声明、Cobalt Strike、AsyncRAT / DcRAT、Sliver 和 QakBot 证书候选，以及 Mythic Web UI 和 Empire / Starkiller 管理页候选。管理页规则复用已保存的 HTTP/HTTPS 正文和符合规则条件的 `web_assets` 同源落地页。[服务端产品表](https://github.com/wshijiang/network-mapping/blob/main/docs/SERVICE_PROTOCOLS.md#当前支持与判断范围)
