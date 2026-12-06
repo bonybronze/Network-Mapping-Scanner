@@ -34,6 +34,7 @@ impl Worker {
         assert_eq!(hello["type"], "hello");
         assert_eq!(hello["ipc_version"], 3);
         assert_eq!(hello["stage"], stage);
+        assert_eq!(hello["udp_target_range"], stage == "service_detection");
         worker
     }
     fn send(&mut self, value: Value) {
@@ -93,6 +94,24 @@ impl Drop for Worker {
         let _ = self.child.wait();
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+#[test]
+fn real_worker_accepts_a_large_udp_range_and_reports_its_runtime_limit() {
+    let mut worker = Worker::start("service_detection", "#!/bin/sh\nexit 1");
+    let mut request = worker.request("service_detection");
+    request["target"] =
+        json!({"ip":"2001:db8::/64","port":"1-65535","rate":1,"address_family":"ipv6"});
+    request["service"]["udp_target_range"] = json!(true);
+    request["service"]["required_services"] = json!(["dns_udp"]);
+    request["service"]["max_runtime_seconds"] = json!(0);
+    let id = request["id"].clone();
+    worker.send(json!({"type":"execute","request":request}));
+    worker.send(json!({"type":"input_end","id":id}));
+    let events = worker.finish();
+    let finished = events.last().unwrap();
+    assert_eq!(finished["outcome"], "partial");
+    assert_eq!(finished["error"], "udp_inventory_runtime_exceeded");
 }
 
 #[test]

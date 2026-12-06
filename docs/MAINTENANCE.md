@@ -467,7 +467,7 @@ zgrab_path = "zgrab2"
 senders = 200
 server_rate_limit = 20
 connect_timeout_seconds = 5
-target_timeout_seconds = 15
+target_timeout_seconds = 10
 max_result_bytes = 65536
 
 [nuclei]
@@ -523,7 +523,7 @@ endpoint = "https://example.com/api/scanner/result"
 | `service_detection.senders` | int | `200` | zgrab2 并发发送协程数，范围 1-10000 |
 | `service_detection.server_rate_limit` | int | `20` | 单个目标 IP 每秒连接上限，范围 1-10000 |
 | `service_detection.connect_timeout_seconds` | int | `5` | 建连超时，范围 1-60 秒 |
-| `service_detection.target_timeout_seconds` | int | `15` | 单目标探测总超时，不小于建连超时且不超过 300 秒 |
+| `service_detection.target_timeout_seconds` | int | `10` | 单次服务探测的默认总超时，须不小于建连超时且不超过 300 秒 |
 | `service_detection.max_result_bytes` | int | `65536` | 单服务结构化详情上限，范围 1024-1048576 字节 |
 | `nuclei.enabled` | bool | `false` | 是否声明并执行漏洞扫描能力 |
 | `nuclei.path` | string | `"nuclei"` | Nuclei 二进制路径或 PATH 中的命令名 |

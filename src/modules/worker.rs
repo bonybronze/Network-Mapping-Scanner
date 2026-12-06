@@ -130,6 +130,7 @@ async fn run() -> Result<(), ScannerError> {
         ipc_version: IPC_VERSION,
         stage,
         version: env!("CARGO_PKG_VERSION").into(),
+        udp_target_range: stage == ScanStageKind::ServiceDetection,
     })?;
     if args.len() == 3 {
         return Ok(());
@@ -282,25 +283,38 @@ async fn execute(
                 masscan::EngineOutcome::Cancelled => cancelled,
             }
         }
-        ScanStageKind::ServiceDetection => match zgrab2::run_with_journal(
-            &request.service,
-            ports,
-            &request.target.address_family,
-            cancel,
-            Some(journal),
-        )
-        .await?
-        {
-            zgrab2::EngineOutcome::Completed(s) => {
-                complete(s.into_iter().map(ScanObservation::Service).collect())
+        ScanStageKind::ServiceDetection => {
+            let result = if request.service.udp_target_range {
+                crate::scan::engines::udp::run_range(
+                    &request.service,
+                    &request.target,
+                    ports,
+                    cancel,
+                    Some(journal),
+                )
+                .await?
+            } else {
+                zgrab2::run_with_journal(
+                    &request.service,
+                    ports,
+                    &request.target.address_family,
+                    cancel,
+                    Some(journal),
+                )
+                .await?
+            };
+            match result {
+                zgrab2::EngineOutcome::Completed(s) => {
+                    complete(s.into_iter().map(ScanObservation::Service).collect())
+                }
+                zgrab2::EngineOutcome::Partial(s, e) => (
+                    Outcome::Partial,
+                    s.into_iter().map(ScanObservation::Service).collect(),
+                    Some(e),
+                ),
+                zgrab2::EngineOutcome::Cancelled => cancelled,
             }
-            zgrab2::EngineOutcome::Partial(s, e) => (
-                Outcome::Partial,
-                s.into_iter().map(ScanObservation::Service).collect(),
-                Some(e),
-            ),
-            zgrab2::EngineOutcome::Cancelled => cancelled,
-        },
+        }
         ScanStageKind::DnsLookup => {
             match dns::run(&request.dns, &request.target, &request.resolvers, cancel).await? {
                 Some(d) => complete(

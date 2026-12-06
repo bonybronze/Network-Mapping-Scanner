@@ -71,6 +71,8 @@ pub(crate) enum EventBody {
         ipc_version: u16,
         stage: ScanStageKind,
         version: String,
+        #[serde(default)]
+        udp_target_range: bool,
     },
     Observation {
         observation: Box<ScanObservation>,

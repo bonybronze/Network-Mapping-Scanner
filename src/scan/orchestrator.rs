@@ -60,6 +60,10 @@ pub(crate) async fn run_scan(
             "required service probes exceed endpoint budget".into(),
         ));
     }
+    let explicit_tcp_inventory = plan.has_inventory_only_tcp_services();
+    if explicit_tcp_inventory {
+        super::plan::explicit_inventory_ports(&target.port)?;
+    }
     // Reject capability mismatches before any engine starts: running port
     // discovery first only wastes time on a task this scanner cannot finish.
     // The conditions mirror the per-stage gates below.
@@ -78,15 +82,45 @@ pub(crate) async fn run_scan(
             });
         }
     }
+    let use_udp_ranges = plan.version == super::plan::UDP_RANGE_PLAN_VERSION;
     let mut service_detection = config.service_detection.clone();
-    service_detection.required_services = plan.required_services.clone();
+    service_detection.required_services = if plan.udp_inventory.is_some() {
+        Vec::new()
+    } else {
+        plan.required_services.clone()
+    };
+    service_detection.allowed_tcp_services = plan.tcp_services.clone();
+    service_detection.udp_target_range = use_udp_ranges && plan.profile == "udp_inventory";
     service_detection.probe_options = plan.service_probe_options.clone();
     apply_web_content_override(&mut service_detection, plan);
+    if explicit_tcp_inventory {
+        service_detection.jarm.enabled = false;
+    }
     let mut config = ScanRuntimeConfig {
         service_detection: &service_detection,
         ..config
     };
-    let mut ports = if plan.profile == "udp_inventory" {
+    let udp_targets = plan
+        .udp_inventory
+        .as_ref()
+        .map(|udp| {
+            let target = TargetParams {
+                port: udp.ports.clone(),
+                ..target.clone()
+            };
+            let endpoints = if use_udp_ranges {
+                super::engines::udp::TargetRange::new(&target)?;
+                Vec::new()
+            } else {
+                super::engines::udp::targets(&target)?
+            };
+            Ok::<_, ScannerError>((udp, target, endpoints))
+        })
+        .transpose()?;
+    let mut ports = if service_detection.udp_target_range {
+        super::engines::udp::TargetRange::new(target)?;
+        Vec::new()
+    } else if plan.profile == "udp_inventory" {
         super::engines::udp::targets(target)?
     } else {
         Vec::new()
@@ -151,7 +185,8 @@ pub(crate) async fn run_scan(
                     }
                 }
             }
-            ScanStageKind::ServiceDetection if ports.is_empty() => {}
+            ScanStageKind::ServiceDetection
+                if ports.is_empty() && !config.service_detection.udp_target_range => {}
             ScanStageKind::ServiceDetection if !config.service_detection.enabled => {
                 if plan.profile == "legacy" || !stage.required {
                     tracing::debug!(
@@ -172,11 +207,14 @@ pub(crate) async fn run_scan(
                 match run_services(&mut config, &ports, target, cancel_requested).await {
                     Ok(zgrab2::EngineOutcome::Completed(enrichment)) => services.extend(enrichment),
                     Ok(zgrab2::EngineOutcome::Partial(enrichment, reason)) => {
-                        if required {
+                        let retain_incomplete = plan.profile != "udp_inventory"
+                            && config.service_detection.automatic_adaptive()
+                            && zgrab2::is_probe_timeout(&reason);
+                        if required && !retain_incomplete {
                             return Err(ScannerError::Scan(reason));
                         }
                         tracing::warn!(event="ServiceDetectionIncomplete", error_code=%reason,
-                            outcome="partial_services_and_ports_preserved", "optional service detection stopped before completion");
+                            outcome="partial_services_and_ports_preserved", "service detection stopped before completion");
                         services.extend(enrichment);
                     }
                     Ok(zgrab2::EngineOutcome::Cancelled) => return Ok(ScanOutcome::Cancelled),
@@ -266,6 +304,46 @@ pub(crate) async fn run_scan(
             j.save(stage_index + 1, 0, 0, Some(&part))?;
         }
     }
+    if let Some((udp, udp_target, mut udp_ports)) = udp_targets
+        && resumed_stage <= plan.stages.len()
+    {
+        if udp.skip_open_tcp && !use_udp_ranges {
+            skip_udp_on_open_tcp(&ports, &mut udp_ports);
+        }
+        let mut udp_service = service_detection.clone();
+        udp_service.required_services = plan.required_services.clone();
+        udp_service.allowed_tcp_services.clear();
+        udp_service.udp_target_range = use_udp_ranges;
+        let mut udp_config = ScanRuntimeConfig {
+            service_detection: &udp_service,
+            ..config
+        };
+        let input = if !use_udp_ranges {
+            &udp_ports
+        } else if udp.skip_open_tcp {
+            &ports
+        } else {
+            &[][..]
+        };
+        if use_udp_ranges || !input.is_empty() {
+            match run_services(&mut udp_config, input, &udp_target, cancel_requested).await? {
+                zgrab2::EngineOutcome::Completed(result) => services.extend(result),
+                zgrab2::EngineOutcome::Partial(_, reason) => {
+                    return Err(ScannerError::Scan(reason));
+                }
+                zgrab2::EngineOutcome::Cancelled => return Ok(ScanOutcome::Cancelled),
+            }
+        }
+        if let Some(journal) = udp_config.journal.as_mut() {
+            let observations = services
+                .iter()
+                .filter(|item| item.protocol == "udp")
+                .cloned()
+                .map(ScanObservation::Service)
+                .collect::<Vec<_>>();
+            journal.save(plan.stages.len() + 1, 0, 0, Some(&observations))?;
+        }
+    }
     let mut observations = Vec::with_capacity(
         ports.len() + services.len() + dns_observations.len() + vulnerabilities.len(),
     );
@@ -287,6 +365,24 @@ pub(crate) async fn run_scan(
     let mut identities = std::collections::HashSet::new();
     observations.retain(|o| identities.insert(o.identity()));
     Ok(ScanOutcome::Completed(observations, dns_observations))
+}
+
+fn skip_udp_on_open_tcp(
+    tcp_ports: &[super::PortObservation],
+    udp_ports: &mut Vec<super::PortObservation>,
+) {
+    fn endpoint(port: &super::PortObservation) -> Option<(std::net::IpAddr, u16)> {
+        port.ip
+            .parse::<std::net::IpAddr>()
+            .ok()
+            .map(|ip| (ip.to_canonical(), port.port))
+    }
+    let open_tcp: std::collections::HashSet<_> = tcp_ports
+        .iter()
+        .filter(|port| port.protocol == "tcp" && port.state == "open")
+        .filter_map(endpoint)
+        .collect();
+    udp_ports.retain(|port| !endpoint(port).is_some_and(|item| open_tcp.contains(&item)));
 }
 
 async fn module_stage(
@@ -467,6 +563,16 @@ async fn run_services(
     cancel: &AtomicBool,
 ) -> Result<zgrab2::EngineOutcome, ScannerError> {
     if config.environment.is_none() {
+        if config.service_detection.udp_target_range {
+            return super::engines::udp::run_range(
+                config.service_detection,
+                target,
+                ports,
+                cancel,
+                config.journal.as_mut(),
+            )
+            .await;
+        }
         return zgrab2::run_with_journal(
             config.service_detection,
             ports,
@@ -721,6 +827,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn udp_skip_matches_only_open_tcp_on_the_same_ip_and_port() {
+        let observation =
+            |ip: &str, port, protocol: &str, state: &str| super::super::PortObservation {
+                ip: ip.into(),
+                port,
+                protocol: protocol.into(),
+                state: state.into(),
+                source: "fixture".into(),
+                observed_at: 0,
+            };
+        let tcp = [
+            observation("::ffff:192.0.2.1", 53, "tcp", "open"),
+            observation("192.0.2.1", 443, "tcp", "closed"),
+            observation("192.0.2.1", 123, "udp", "open"),
+        ];
+        let mut udp = vec![
+            observation("192.0.2.1", 53, "udp", "unknown"),
+            observation("192.0.2.2", 53, "udp", "unknown"),
+            observation("192.0.2.1", 443, "udp", "unknown"),
+            observation("192.0.2.1", 123, "udp", "unknown"),
+        ];
+        super::skip_udp_on_open_tcp(&tcp, &mut udp);
+        let remaining: Vec<_> = udp
+            .iter()
+            .map(|port| (port.ip.as_str(), port.port))
+            .collect();
+        assert_eq!(
+            remaining,
+            [("192.0.2.2", 53), ("192.0.2.1", 443), ("192.0.2.1", 123)]
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn recovery_reuses_ports_and_completed_service_blocks() {
@@ -875,6 +1014,8 @@ done
             ..ServiceDetectionConfig::default()
         };
         let plan = ScanPlan {
+            tcp_services: Vec::new(),
+            udp_inventory: None,
             service_probe_options: Default::default(),
             required_services: Vec::new(),
             web_content: None,
@@ -931,6 +1072,8 @@ done
             address_family: "ipv4".into(),
         };
         let plan = ScanPlan {
+            tcp_services: Vec::new(),
+            udp_inventory: None,
             service_probe_options: Default::default(),
             required_services: Vec::new(),
             web_content: None,
@@ -1002,6 +1145,8 @@ done
         let journal =
             crate::journal::ScanJournal::open(&store, "origin", "quality-task".into()).unwrap();
         let plan = ScanPlan {
+            tcp_services: Vec::new(),
+            udp_inventory: None,
             service_probe_options: Default::default(),
             required_services: Vec::new(),
             web_content: None,

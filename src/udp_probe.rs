@@ -1,8 +1,8 @@
 //! Bounded standalone UDP protocol probes.
 //!
-//! This public API stays independent; task execution reuses DNS validation through
-//! the version 2 native UDP engine. NTP/STUN remain library-only. Callers must
-//! authorize targets and enforce aggregate/per-IP rate and concurrency limits.
+//! The version 2 native UDP engine reuses the same request and response validation.
+//! Callers of this standalone API must authorize targets and enforce aggregate
+//! and per-IP rate and concurrency limits.
 use hickory_resolver::proto::{
     op::{Message, MessageType, OpCode},
     rr::{DNSClass, RecordType},

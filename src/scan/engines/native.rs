@@ -18,7 +18,11 @@ pub(crate) async fn probe(
     let response = timeout_at(deadline, async {
         if matches!(
             attempt.probe,
-            ProbeKind::Dot | ProbeKind::Doh | ProbeKind::Mqtts
+            ProbeKind::Dot
+                | ProbeKind::Doh
+                | ProbeKind::Mqtts
+                | ProbeKind::Ldaps
+                | ProbeKind::Amqps
         ) {
             super::encrypted_dns::probe(attempt, config)
                 .await
@@ -88,15 +92,23 @@ async fn handshake(
     {
         return Err(invalid());
     }
+    let target = SocketAddr::new(address, attempt.port);
+    if attempt.probe == ProbeKind::ElasticsearchTransport {
+        return super::elasticsearch_transport::probe(target, config, deadline)
+            .await
+            .map(|result| (None, result));
+    }
     let connect_deadline =
         deadline.min(Instant::now() + Duration::from_secs(config.connect_timeout_seconds));
-    let mut stream = timeout_at(
-        connect_deadline,
-        TcpStream::connect(SocketAddr::new(address, attempt.port)),
-    )
-    .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect timeout"))??;
+    let mut stream = timeout_at(connect_deadline, TcpStream::connect(target))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect timeout"))??;
     match attempt.probe {
+        ProbeKind::Ldap | ProbeKind::Amqp | ProbeKind::Mssql | ProbeKind::Rpcbind => {
+            super::tcp_inventory::handshake(&mut stream, attempt.probe, config.max_result_bytes)
+                .await
+                .map(|result| (None, result))
+        }
         ProbeKind::Enip | ProbeKind::S7 | ProbeKind::Opcua | ProbeKind::Mqtt => {
             super::industrial::handshake(&mut stream, attempt, config)
                 .await

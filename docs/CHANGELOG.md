@@ -4,6 +4,20 @@
 
 ## 未发布
 
+- **扩展传输协议识别** UDP 默认候选加入 TFTP、证书验证的 DTLS 1.2 和协商 `doq` 的 QUIC。TCP 自动识别加入 Elasticsearch 兼容 Transport 的明文及 TLS 握手，默认预算覆盖 38 个候选。[UDP 使用说明](UDP_DETECTION.md) · [TCP 使用说明](USAGE.md#elasticsearch-兼容-transport)
+
+- **HTTP/3 服务识别** UDP 默认候选加入 HTTP/3，支持自定义端口。QUIC 完成证书验证并协商 `h3` 后记录服务。[使用说明](UDP_DETECTION.md#协议范围)
+
+- **TCP 逐轮回退** `adaptive` 在同一端点逐个尝试剩余协议，确认具体服务后停止。默认预算覆盖 37 个候选，单次服务探测默认超时为 10 秒。阶段超时保留已确认结果，并标记未完成端点。[使用说明](USAGE.md#检测方式与-jarm-主动采集)
+
+- **服务协议扩展** UDP 默认候选加入 SNMPv3、CoAP、RPCbind v4 与 SQL Browser。TCP 自动识别加入 SQL Server TDS PRELOGIN 和 RPCbind v4，支持非标准端口的预算内回退。[UDP 使用说明](UDP_DETECTION.md) · [TCP 使用说明](USAGE.md#tds-与-rpcbind)
+
+- **UDP 首次确认后停止探测** 按任务协议顺序逐个尝试。每个 IP 与 UDP 端口确认首个服务后，跳过该端点的其余协议并继续处理下一端点。[使用说明](UDP_DETECTION.md#当前任务与库-api)
+
+- **LDAP 与 AMQP 服务盘点** 支持显式选择 LDAP、LDAPS、AMQP 0-9-1 和 AMQPS。记录应用层确认，隐式 TLS 校验证书和服务名。[使用说明](USAGE.md#ldapldaps-与-amqpamqps)
+
+- **NTP 与 STUN 服务识别** UDP 服务识别任务支持显式选择 NTP 和 STUN，沿用单播、限速、累计期限和结果检查点。[使用说明](UDP_DETECTION.md#当前任务与库-api)
+
 - **JARM 默认启用** 在有 TLS 证据的端点采集指纹，沿用每 IP 连接限速、单次超时和任务预算。本地和服务端均可关闭。Docker 模板同步新默认。[配置与升级](USAGE.md#检测方式与-jarm-主动采集)
 
 - **Docker 连接与标识** CLI 和心跳配置检查显示部署方式、配置来源与连接协议。新增显式本机 HTTP，服务端地址限定为回环 IP；注册、心跳、任务、诊断和默认上传地址共用协议。相同主机和端口切换协议时继续使用原 SQLite 身份、诊断队列和上传断点。[配置与健康检查](DOCKER.md#连接协议)

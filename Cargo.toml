@@ -13,6 +13,8 @@ serde_json = "1"
 toml_edit = { version = "0.22", features = ["serde"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 reqwest = { version = "0.13", features = ["json"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+openssl = "0.10"
 rusqlite = { version = "0.37", features = ["bundled"] }
 chrono = { version = "0.4", features = ["serde"] }
 hickory-resolver = { version = "0.26", features = ["system-config"] }
@@ -34,6 +36,9 @@ netfp = { version = "=0.2.1", default-features = false, features = ["jarm"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+
+[target.'cfg(target_env = "musl")'.dependencies]
+openssl = { version = "0.10", features = ["vendored"] }
 
 [build-dependencies]
 toml_edit = "0.22"

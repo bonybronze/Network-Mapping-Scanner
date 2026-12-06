@@ -280,7 +280,8 @@ impl RemoteRuntimeConfiguration {
             || !(1..=3600).contains(&self.service_detection.idle_timeout_seconds)
             || !(1..=86400).contains(&self.service_detection.max_runtime_seconds)
             || self.masscan.rate <= 0
-            || !(1..=32).contains(&self.service_detection.max_probes_per_endpoint)
+            || !(1..=crate::scan::MAX_SERVICE_PROBES)
+                .contains(&self.service_detection.max_probes_per_endpoint)
             || !(1..=100).contains(&self.service_detection.confidence_threshold)
             || !(1..=10_000).contains(&self.service_detection.senders)
             || !(1..=10_000).contains(&self.service_detection.server_rate_limit)

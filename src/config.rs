@@ -279,7 +279,8 @@ fn validate(cfg: &AppConfig) -> Result<(), ScannerError> {
         ),
         (
             "service_detection.max_probes_per_endpoint",
-            !(1..=32).contains(&cfg.service_detection.max_probes_per_endpoint),
+            !(1..=crate::scan::MAX_SERVICE_PROBES)
+                .contains(&cfg.service_detection.max_probes_per_endpoint),
             "must be between 1 and 32",
         ),
         (

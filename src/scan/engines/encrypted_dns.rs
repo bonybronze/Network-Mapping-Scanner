@@ -39,7 +39,7 @@ fn http_error(error: reqwest::Error) -> io::Error {
     }
     io::Error::new(io::ErrorKind::ConnectionAborted, "HTTP connection failed")
 }
-fn tls_config(config: &ServiceDetectionConfig) -> io::Result<rustls::ClientConfig> {
+pub(super) fn tls_config(config: &ServiceDetectionConfig) -> io::Result<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     for cert in rustls_native_certs::load_native_certs().certs {
         let _ = roots.add(cert);
@@ -107,7 +107,10 @@ pub(super) async fn probe(
         .clone()
         .unwrap_or_else(|| ip.to_string());
     let tls = tls_config(config)?;
-    if matches!(attempt.probe, ProbeKind::Dot | ProbeKind::Mqtts) {
+    if matches!(
+        attempt.probe,
+        ProbeKind::Dot | ProbeKind::Mqtts | ProbeKind::Ldaps | ProbeKind::Amqps
+    ) {
         let stream = tokio::time::timeout(
             Duration::from_secs(config.connect_timeout_seconds),
             tokio::net::TcpStream::connect(target),
@@ -126,19 +129,23 @@ pub(super) async fn probe(
             .map(|c| c.as_ref());
         let mut security = tls_evidence(cert);
         security["handshake_log"]["server_hello"] = json!({"version":{"name":format!("{:?}",connection.protocol_version().unwrap())},"cipher_suite":{"name":format!("{:?}",connection.negotiated_cipher_suite().unwrap().suite())}});
-        if attempt.probe == ProbeKind::Mqtts {
-            let mut result = super::industrial::mqtt(
-                &mut stream,
-                config.probe_options.mqtt_version.unwrap_or(4),
-            )
-            .await?;
-            result["tls"] = security;
-            return Ok(result);
-        }
-        let mut dns = dns_frame(&mut stream, config.max_result_bytes).await?;
-        dns["transport"] = json!("tls");
-        dns["tls"] = security;
-        return Ok(dns);
+        let mut result = match attempt.probe {
+            ProbeKind::Mqtts => {
+                super::industrial::mqtt(&mut stream, config.probe_options.mqtt_version.unwrap_or(4))
+                    .await?
+            }
+            ProbeKind::Ldaps | ProbeKind::Amqps => {
+                super::tcp_inventory::handshake(&mut stream, attempt.probe, config.max_result_bytes)
+                    .await?
+            }
+            _ => {
+                let mut dns = dns_frame(&mut stream, config.max_result_bytes).await?;
+                dns["transport"] = json!("tls");
+                dns
+            }
+        };
+        result["tls"] = security;
+        return Ok(result);
     }
     // Reuse the production HTTP parser, but disable proxy inheritance, redirects and retries.
     let client = reqwest::Client::builder()
@@ -266,6 +273,19 @@ mod tests {
                 }
                 let _ = stream.write_all(&(msg.len() as u16).to_be_bytes()).await;
                 let _ = stream.write_all(&msg).await;
+            } else if kind == ProbeKind::Ldaps {
+                let mut request = [0; 47];
+                stream.read_exact(&mut request).await.unwrap();
+                let mut reply = vec![0x30, 15, 0x02, 4];
+                reply.extend_from_slice(&request[4..8]);
+                reply.extend_from_slice(&[0x65, 7, 0x0a, 1, 0, 0x04, 0, 0x04, 0]);
+                stream.write_all(&reply).await.unwrap();
+            } else if kind == ProbeKind::Amqps {
+                let mut request = [0; 8];
+                stream.read_exact(&mut request).await.unwrap();
+                assert_eq!(&request, b"AMQP\0\0\x09\x01");
+                let reply = b"\x01\0\0\0\0\0\x1c\0\x0a\0\x0a\0\x09\0\0\0\0\0\0\0\x05PLAIN\0\0\0\x05en_US\xce";
+                stream.write_all(reply).await.unwrap();
             } else {
                 let mut header = Vec::new();
                 while !header.ends_with(b"\r\n\r\n") {
@@ -357,6 +377,22 @@ mod tests {
                 .status,
             "tls-error"
         );
+    }
+
+    #[tokio::test]
+    async fn explicit_tcp_inventory_requires_verified_tls_before_handshake() {
+        for kind in [ProbeKind::Ldaps, ProbeKind::Amqps] {
+            let confirmed = fixture(kind, "ok", true, "probe.test").await;
+            assert_eq!(confirmed.status, "success");
+            assert_eq!(
+                confirmed.detail["result"]["tls"]["certificate_verified"],
+                true
+            );
+            assert_eq!(
+                fixture(kind, "ok", true, "wrong.test").await.status,
+                "tls-error"
+            );
+        }
     }
     #[tokio::test]
     async fn doh_pins_the_ip_preserves_sni_and_rejects_html_redirects_and_wrong_dns() {

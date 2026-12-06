@@ -787,6 +787,7 @@ mod tests {
                         ipc_version: crate::modules::protocol::IPC_VERSION,
                         stage,
                         version: "test".into(),
+                        udp_target_range: false,
                     },
                 };
                 let body = serde_json::to_string(&event).unwrap();

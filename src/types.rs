@@ -444,6 +444,10 @@ pub(crate) struct ServiceDetectionConfig {
     pub(crate) probe_options: ServiceProbeOptions,
     /// Task-derived native probes, serialized to the versioned worker.
     pub(crate) required_services: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) allowed_tcp_services: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) udp_target_range: bool,
     #[serde(default = "default_batch_endpoints")]
     pub(crate) batch_endpoints: usize,
     #[serde(default = "default_idle_timeout")]
@@ -599,24 +603,32 @@ impl Default for ServiceDetectionConfig {
         Self {
             probe_options: Default::default(),
             required_services: Vec::new(),
+            allowed_tcp_services: Vec::new(),
+            udp_target_range: false,
             batch_endpoints: default_batch_endpoints(),
             idle_timeout_seconds: default_idle_timeout(),
             max_runtime_seconds: default_service_runtime(),
             enabled: false,
             required: false,
             strategy: ServiceDetectionStrategy::Adaptive,
-            max_probes_per_endpoint: 8,
+            max_probes_per_endpoint: crate::scan::MAX_SERVICE_PROBES,
             confidence_threshold: 80,
             zgrab_path: "zgrab2".into(),
             senders: 200,
             server_rate_limit: 20,
             connect_timeout_seconds: 5,
-            target_timeout_seconds: 15,
+            target_timeout_seconds: 10,
             max_result_bytes: 65_536,
             web_content: WebContentConfig::default(),
             xmrig_summary: false,
             jarm: JarmConfig::default(),
         }
+    }
+}
+
+impl ServiceDetectionConfig {
+    pub(crate) fn automatic_adaptive(&self) -> bool {
+        self.required_services.is_empty() && self.strategy == ServiceDetectionStrategy::Adaptive
     }
 }
 

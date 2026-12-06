@@ -1,11 +1,12 @@
 use crate::error::ScannerError;
 use crate::scan::detection::{
-    ProbeAttempt, ProbeEvidence, ProbeKind, aggregate, fallback_attempts, initial_attempts,
+    ProbeAttempt, ProbeEvidence, ProbeKind, aggregate, confident_endpoints, fallback_attempts,
+    initial_attempts,
 };
 use crate::scan::{PortObservation, ServiceObservation};
 use crate::types::ServiceDetectionConfig;
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
@@ -23,6 +24,16 @@ use uuid::Uuid;
 
 const MAX_ZGRAB_STDERR_CHARS: usize = 4096;
 const MAX_BANNER_CHARS: usize = 1024;
+const MAX_SERVICE_BYTES: usize = 64 * 1024 * 1024;
+
+pub(in crate::scan) fn is_probe_timeout(reason: &str) -> bool {
+    matches!(
+        reason,
+        "service_detection_runtime_exceeded"
+            | "service_detection_idle_timeout"
+            | "service_detection_process_exit_timeout"
+    )
+}
 
 #[derive(Default)]
 struct StderrCapture {
@@ -165,6 +176,12 @@ pub(crate) async fn run_with_journal(
             return Ok(EngineOutcome::Cancelled);
         }
         if Instant::now() >= deadline {
+            if config.automatic_adaptive() {
+                let unvisited = &open_ports[chunk_index * config.batch_endpoints..];
+                let mut incomplete = Vec::new();
+                mark_incomplete(&mut incomplete, unvisited.iter(), &mut service_bytes)?;
+                services.extend(incomplete);
+            }
             return Ok(EngineOutcome::Partial(
                 services,
                 "service_detection_runtime_exceeded".into(),
@@ -179,14 +196,14 @@ pub(crate) async fn run_with_journal(
             )?;
             j.start_block()?;
         }
-        let initial = initial_attempts(ports, config);
+        let mut attempted = initial_attempts(ports, config);
         // One per-IP schedule per block, shared by the initial and fallback
         // rounds so a native fallback probe inherits the window left by the
         // initial round's probes to the same IP.
         let mut pacing: HashMap<String, Instant> = HashMap::new();
         let result = run_attempts(
             config,
-            &initial,
+            &attempted,
             address_family,
             cancel_requested,
             deadline,
@@ -210,11 +227,14 @@ pub(crate) async fn run_with_journal(
                 return Err(error);
             }
         }
-        let fallback = fallback_attempts(ports, &initial, &evidence, config);
-        if timeout_reason.is_none() && !fallback.is_empty() {
+        while timeout_reason.is_none() {
+            let next = fallback_attempts(ports, &attempted, &evidence, config);
+            if next.is_empty() {
+                break;
+            }
             match run_attempts(
                 config,
-                &fallback,
+                &next,
                 address_family,
                 cancel_requested,
                 deadline,
@@ -236,12 +256,13 @@ pub(crate) async fn run_with_journal(
                     return Err(error);
                 }
             }
+            attempted.extend(next);
         }
         let mut block = aggregate(&evidence, config);
         let mut retained = Vec::new();
         for service in block.drain(..) {
             let bytes = serde_json::to_vec(&service)?.len();
-            if service_bytes.saturating_add(bytes) > 64 * 1024 * 1024 {
+            if service_bytes.saturating_add(bytes) > MAX_SERVICE_BYTES {
                 timeout_reason = Some("service_detection_result_limit");
                 break;
             }
@@ -251,6 +272,32 @@ pub(crate) async fn run_with_journal(
         let mut block = retained;
         if let Some(reason) = timeout_reason {
             save_elapsed(&mut journal, previous_elapsed, started)?;
+            if config.automatic_adaptive() && is_probe_timeout(reason) {
+                let confirmed = confident_endpoints(&evidence, config);
+                let received: HashSet<_> = evidence
+                    .iter()
+                    .map(|item| (item.ip.as_str(), item.port, item.module.as_str()))
+                    .collect();
+                let next = fallback_attempts(ports, &attempted, &evidence, config);
+                let outstanding: HashSet<_> = attempted
+                    .iter()
+                    .filter(|attempt| {
+                        !received.contains(&(
+                            attempt.ip.as_str(),
+                            attempt.port,
+                            attempt.probe.name(),
+                        ))
+                    })
+                    .chain(next.iter())
+                    .map(|attempt| (attempt.ip.as_str(), attempt.port))
+                    .collect();
+                let pending = ports.iter().filter(|port| {
+                    outstanding.contains(&(port.ip.as_str(), port.port))
+                        && !confirmed.contains(&(port.ip.clone(), port.port))
+                });
+                let unvisited = &open_ports[chunk_index * config.batch_endpoints + ports.len()..];
+                mark_incomplete(&mut block, pending.chain(unvisited), &mut service_bytes)?;
+            }
             services.extend(block);
             return Ok(EngineOutcome::Partial(services, reason.into()));
         }
@@ -260,7 +307,7 @@ pub(crate) async fn run_with_journal(
             deadline,
             cancel_requested,
             &mut pacing,
-            (64usize * 1024 * 1024).saturating_sub(service_bytes),
+            MAX_SERVICE_BYTES.saturating_sub(service_bytes),
         )
         .await;
         service_bytes = service_bytes.saturating_add(jarm_bytes);
@@ -271,7 +318,7 @@ pub(crate) async fn run_with_journal(
             &mut block,
             deadline,
             cancel_requested,
-            (64usize * 1024 * 1024).saturating_sub(service_bytes),
+            MAX_SERVICE_BYTES.saturating_sub(service_bytes),
         )
         .await;
         service_bytes = service_bytes.saturating_add(added_bytes);
@@ -306,6 +353,58 @@ pub(crate) async fn run_with_journal(
         );
     }
     Ok(EngineOutcome::Completed(services))
+}
+
+fn mark_incomplete<'a>(
+    block: &mut Vec<ServiceObservation>,
+    pending: impl Iterator<Item = &'a PortObservation>,
+    bytes: &mut usize,
+) -> Result<(), ScannerError> {
+    let mut by_endpoint: HashMap<_, _> = block
+        .iter()
+        .enumerate()
+        .map(|(index, item)| ((item.ip.clone(), item.port), index))
+        .collect();
+    let mut seen = HashSet::new();
+    for port in pending {
+        if port.protocol != "tcp" || !seen.insert((port.ip.as_str(), port.port)) {
+            continue;
+        }
+        let index = by_endpoint.remove(&(port.ip.clone(), port.port));
+        let mut item = match index {
+            Some(index) => block[index].clone(),
+            None => ServiceObservation {
+                ip: port.ip.clone(),
+                port: port.port,
+                protocol: "tcp".into(),
+                service: None,
+                banner: None,
+                source: "service_detection".into(),
+                data: None,
+                observed_at: chrono::Utc::now().timestamp_millis(),
+            },
+        };
+        let previous = if index.is_some() {
+            serde_json::to_vec(&item)?.len()
+        } else {
+            0
+        };
+        item.data.get_or_insert_with(|| json!({"schema_version":2}))["service_detection_status"] =
+            json!("incomplete");
+        let updated = bytes
+            .saturating_sub(previous)
+            .saturating_add(serde_json::to_vec(&item)?.len());
+        if updated > MAX_SERVICE_BYTES {
+            break;
+        }
+        *bytes = updated;
+        if let Some(index) = index {
+            block[index] = item;
+        } else {
+            block.push(item);
+        }
+    }
+    Ok(())
 }
 
 fn save_elapsed(
@@ -1252,7 +1351,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!("scanner-runtime-{}", uuid::Uuid::now_v7()));
         std::fs::write(
             &path,
-            "#!/bin/sh\nwhile true; do printf '{}\n'; sleep 0.05; done\n",
+            r#"#!/bin/sh
+printf '%s\n' '{"ip":"192.0.2.1","data":{"ssh":{"status":"success","protocol":"ssh","port":22,"result":{"banner":"SSH-2.0-fixture"}}}}'
+while true; do printf '{}\n'; sleep 0.05; done
+"#,
         )
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1264,14 +1366,34 @@ mod tests {
         };
         let outcome = super::run(
             &config,
-            &[open_port("192.0.2.1", 22, "tcp")],
+            &[
+                open_port("192.0.2.1", 22, "tcp"),
+                open_port("192.0.2.2", 9000, "tcp"),
+            ],
             "ipv4",
             &std::sync::atomic::AtomicBool::new(false),
         )
         .await
         .unwrap();
+        let super::EngineOutcome::Partial(observations, reason) = outcome else {
+            panic!("expected the runtime deadline to stop detection");
+        };
+        assert_eq!(reason, "service_detection_runtime_exceeded");
+        assert_eq!(observations.len(), 2);
+        assert_eq!(observations[0].service.as_deref(), Some("ssh"));
         assert!(
-            matches!(outcome,super::EngineOutcome::Partial(_,reason) if reason=="service_detection_runtime_exceeded")
+            observations[0]
+                .data
+                .as_ref()
+                .unwrap()
+                .get("service_detection_status")
+                .is_none()
+        );
+        assert_eq!(observations[1].port, 9000);
+        assert!(observations[1].service.is_none());
+        assert_eq!(
+            observations[1].data.as_ref().unwrap()["service_detection_status"],
+            "incomplete"
         );
         std::fs::remove_file(path).unwrap();
     }
@@ -2316,7 +2438,7 @@ done
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn adaptive_fallback_identifies_mysql_on_a_nonstandard_port() {
+    async fn adaptive_fallback_stops_confirmed_endpoints_and_continues_other_endpoints() {
         use crate::types::ServiceDetectionStrategy;
         use std::os::unix::fs::PermissionsExt;
 
@@ -2329,7 +2451,7 @@ done
             &path,
             br#"#!/bin/sh
 while IFS=',' read -r ip domain tag port; do
-  if [ "$tag" = "mysql" ]; then
+  if [ "$port:$tag" = "13306:mysql" ] || [ "$port:$tag" = "27018:mongodb" ]; then
     status=success
   else
     status=protocol-error
@@ -2344,13 +2466,15 @@ done
         let config = ServiceDetectionConfig {
             enabled: true,
             strategy: ServiceDetectionStrategy::Adaptive,
-            max_probes_per_endpoint: 8,
             zgrab_path: path.to_string_lossy().into_owned(),
             ..ServiceDetectionConfig::default()
         };
         let outcome = run(
             &config,
-            &[open_port("192.0.2.20", 13306, "tcp")],
+            &[
+                open_port("192.0.2.20", 13306, "tcp"),
+                open_port("192.0.2.21", 27018, "tcp"),
+            ],
             "ipv4",
             &AtomicBool::new(false),
         )
@@ -2361,10 +2485,13 @@ done
         let EngineOutcome::Completed(results) = outcome else {
             panic!("service detection must complete");
         };
-        assert_eq!(results.len(), 1);
+        assert_eq!(results.len(), 2);
         assert_eq!(results[0].port, 13306);
         assert_eq!(results[0].service.as_deref(), Some("mysql"));
-        assert_eq!(results[0].data.as_ref().unwrap()["attempt_count"], 8);
+        assert_eq!(results[0].data.as_ref().unwrap()["attempt_count"], 6);
+        assert_eq!(results[1].port, 27018);
+        assert_eq!(results[1].service.as_deref(), Some("mongodb"));
+        assert_eq!(results[1].data.as_ref().unwrap()["attempt_count"], 8);
     }
 
     #[test]

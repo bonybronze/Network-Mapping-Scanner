@@ -31,7 +31,7 @@ required = false
 # standard keeps one port-mapped probe; adaptive adds bounded fallback probes;
 # exhaustive tries every supported safe protocol module on each TCP endpoint.
 strategy = "adaptive"
-max_probes_per_endpoint = 8
+max_probes_per_endpoint = 38
 # Only candidates at or above this confidence are reported as identified services.
 confidence_threshold = 80
 zgrab_path = "zgrab2"
@@ -39,7 +39,7 @@ zgrab_path = "zgrab2"
 senders = 200
 server_rate_limit = 20
 connect_timeout_seconds = 5
-target_timeout_seconds = 15
+target_timeout_seconds = 10
 # Maximum structured zgrab2 detail retained per service result.
 max_result_bytes = 65536
 # Opt in to the read-only XMRig summary request on detected HTTP(S) services.

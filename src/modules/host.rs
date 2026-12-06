@@ -116,12 +116,22 @@ pub(crate) async fn execute(
 ) -> Result<StageResult, ScannerError> {
     let mut child = spawn(&spec.worker_path, request.stage, false).await?;
     let mut stdout = child.child.stdout.take().unwrap();
-    check_hello(
-        timeout(Duration::from_secs(30), read_frame(&mut stdout))
-            .await
-            .map_err(|_| ScannerError::Scan("worker handshake timeout".into()))??,
-        request.stage,
-    )?;
+    let hello: Event = timeout(Duration::from_secs(30), read_frame(&mut stdout))
+        .await
+        .map_err(|_| ScannerError::Scan("worker handshake timeout".into()))??;
+    let supports_udp_ranges = matches!(
+        &hello.body,
+        EventBody::Hello {
+            udp_target_range: true,
+            ..
+        }
+    );
+    check_hello(hello, request.stage)?;
+    if request.service.udp_target_range && !supports_udp_ranges {
+        return Err(ScannerError::Scan(
+            "worker does not support UDP target ranges".into(),
+        ));
+    }
     let mut stdin = child.child.stdin.take().unwrap();
     let id = request.id;
     let expected_stage = request.stage;
@@ -129,7 +139,9 @@ pub(crate) async fn execute(
         .iter()
         .filter(|o| matches!(o, ScanObservation::Port(_)))
         .count();
-    let max_chunks = if input
+    let max_chunks = if request.service.udp_target_range {
+        crate::scan::engines::udp::TargetRange::new(&request.target)?.endpoint_count()
+    } else if input
         .iter()
         .any(|o| matches!(o,ScanObservation::Port(p) if p.protocol=="udp"))
     {
@@ -321,6 +333,7 @@ mod tests {
                 ipc_version: crate::modules::protocol::IPC_VERSION,
                 stage: ScanStageKind::PortDiscovery,
                 version: "test".into(),
+                udp_target_range: false,
             },
         })
     }
