@@ -4,6 +4,10 @@
 
 ## 未发布
 
+- **上传拒绝恢复** 对结果载荷的 400／413／422 响应先上报任务终止失败，再将未完成上传保存到有容量和保留期限制的本地隔离归档，继续提供心跳与领取任务；避免重启后重复上传同一失败批次。鉴权、策略拒绝与暂时性错误沿用原处理。[隔离副本与保留规则](CACHE_MANAGEMENT.md#被拒绝的上传)
+
+## v0.1.23（2026-12-14）
+
 - **扩展传输协议识别** UDP 默认候选加入 TFTP、证书验证的 DTLS 1.2 和协商 `doq` 的 QUIC。TCP 自动识别加入 Elasticsearch 兼容 Transport 的明文及 TLS 握手，默认预算覆盖 38 个候选。[UDP 使用说明](UDP_DETECTION.md) · [TCP 使用说明](USAGE.md#elasticsearch-兼容-transport)
 
 - **HTTP/3 服务识别** UDP 默认候选加入 HTTP/3，支持自定义端口。QUIC 完成证书验证并协商 `h3` 后记录服务。[使用说明](UDP_DETECTION.md#协议范围)

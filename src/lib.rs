@@ -1827,6 +1827,39 @@ async fn scan_loop(
                     active_task.clear().await;
                     continue;
                 }
+                FlushAttempt::Completed(Err(ScannerError::UploadBatch { context, source }))
+                    if is_rejected_upload_payload(&source) =>
+                {
+                    let reported = report_task_status_with_retry(
+                        heartbeat_client,
+                        active_task,
+                        context.task_id,
+                        TaskReport::TerminalFailure("result_upload_rejected: invalid result payload; retained in local upload archive"),
+                        config.retry_policy,
+                        config.lease_safety_margin,
+                    ).await;
+                    if stop_requested() {
+                        break;
+                    }
+                    // A lost lease needs no status update. Keep the rejected data
+                    // in the bounded SQLite archive before accepting another task.
+                    if let Err(error) = cache.archive("invalid_result_payload") {
+                        tracing::error!(event="RejectedResultArchiveFailed", %error,
+                            task_id=%context.task_id, "rejected results retained; archive failed");
+                        request_failure_stop();
+                        break;
+                    }
+                    tracing::error!(event="ResultBatchUploadQuarantined", operation=source.operation(),
+                        error_code=source.code(), error_message=%source, retryable=false,
+                        outcome="batch_archived", task_id=%context.task_id, upload_id=%context.upload_id,
+                        batch_index=context.batch_index, http_status=?source.status(),
+                        server_request_id=?source.request_id(), task_failure_reported=reported,
+                        "invalid result payload archived; scanner remains available");
+                    upload_backoff.reset();
+                    upload_identity_recoveries = 0;
+                    active_task.clear().await;
+                    continue;
+                }
                 FlushAttempt::Completed(Err(ScannerError::UploadBatch { context, source })) => {
                     tracing::error!(
                         event = "ResultBatchUploadFailed",
@@ -2734,6 +2767,13 @@ fn is_stale_task_error(error: &ServerError) -> bool {
         error.status(),
         Some(reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::CONFLICT)
     )
+}
+
+fn is_rejected_upload_payload(error: &ServerError) -> bool {
+    matches!(error, ServerError::Rejected { status, .. }
+        if matches!(*status, reqwest::StatusCode::BAD_REQUEST
+            | reqwest::StatusCode::PAYLOAD_TOO_LARGE
+            | reqwest::StatusCode::UNPROCESSABLE_ENTITY))
 }
 
 fn stop_for_server_error(error: &ServerError, task_id: Option<Uuid>) -> bool {

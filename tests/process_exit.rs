@@ -16,6 +16,11 @@ marker, mode, cert, key = sys.argv[1:]
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_GET(self):
+        if mode == 'upload-reject' and self.path.startswith('/api/task/current') and not pathlib.Path(marker).with_name('task-failure').exists():
+            body = json.dumps({'task_id': '019c0000-0000-7000-8000-000000000003',
+                'task_target': ['192.0.2.1'], 'task_port': '80', 'lease_ttl_ms': 90000}).encode()
+            self.send_response(200); self.send_header('Content-Length', str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
         self.send_response(204); self.end_headers()
     def do_POST(self):
         payload = self.rfile.read(int(self.headers.get('Content-Length', '0')))
@@ -44,6 +49,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     'expires_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 60)),
                 }]
             body = json.dumps(response).encode()
+        elif mode == 'upload-reject' and self.path == '/api/scanner/result':
+            path = pathlib.Path(marker).with_name('upload-attempts')
+            path.write_text(str(int(path.read_text()) + 1 if path.exists() else 1))
+            status, body = 400, b'{"code":"bad_request"}'
+        elif mode == 'upload-reject' and self.path == '/api/scanner/task/fail':
+            path = pathlib.Path(marker).with_name('failure-attempts')
+            count = int(path.read_text()) + 1 if path.exists() else 1
+            path.write_text(str(count))
+            if count == 1:
+                status, body = 503, b'{}'
+            else:
+                pathlib.Path(marker).with_name('task-failure').write_bytes(payload)
+                status, body = 200, b'{}'
         elif self.path == '/api/scanner/diagnostics/events':
             confirmed = [event['fields']['event_id'] for event in json.loads(payload)['events']]
             status, body = 200, json.dumps({'confirmed': confirmed}).encode()
@@ -118,6 +136,7 @@ runtime_token = "fixture-token"
 reconnect_initial_delay_seconds = 1
 reconnect_max_delay_seconds = 1
 active_task_reconnect_max_delay_seconds = 1
+heartbeat_interval_seconds = 5
 
 [network]
 ipv4_enabled = false
@@ -137,6 +156,20 @@ endpoint = "{scheme}://127.0.0.1:{port}/api/scanner/result"
 "#
         );
         fs::write(root.join("config.toml"), config).unwrap();
+        if mode == "upload-reject" {
+            fs::write(
+                root.join("scanner-state.json"),
+                serde_json::json!({
+                    "task_id":"019c0000-0000-7000-8000-000000000003",
+                    "upload_id":"019c0000-0000-7000-8000-000000000004",
+                    "next_batch_index":0,
+                    "observations":[{"kind":"port","ip":"192.0.2.1","port":80,
+                        "protocol":"tcp","state":"open","source":"fixture","observed_at":1}]
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
         let log = fs::File::create(root.join("process.log")).unwrap();
         let scanner = Command::new(env!("CARGO_BIN_EXE_scanner-rs"))
             .current_dir(&root)
@@ -210,6 +243,74 @@ impl Drop for Fixture {
         let _ = self.server.wait();
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+#[test]
+fn rejected_upload_is_archived_and_reports_failure_without_restarting() {
+    let mut fixture = Fixture::start("upload-reject");
+    fixture.wait_for_heartbeats(2);
+    let db = rusqlite::Connection::open(fixture.root.join("scanner-state.sqlite3")).unwrap();
+    let archived: Vec<u8> = db
+        .query_row(
+            "SELECT payload FROM upload_archive WHERE reason='invalid_result_payload'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let archived: serde_json::Value = serde_json::from_slice(&archived).unwrap();
+    assert_eq!(archived["observations"][0]["ip"], "192.0.2.1");
+    assert_eq!(archived["next_batch_index"], 0);
+    let pending: i64 = db
+        .query_row("SELECT COUNT(*) FROM pending_upload", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(pending, 0);
+    let failure: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.root.join("task-failure")).unwrap()).unwrap();
+    assert_eq!(failure["retryable"], false);
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("failure-attempts")).unwrap(),
+        "2"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("upload-attempts")).unwrap(),
+        "1"
+    );
+    assert!(
+        fixture.scanner.try_wait().unwrap().is_none(),
+        "{}",
+        fixture.log()
+    );
+    assert_eq!(
+        unsafe { libc::kill(fixture.scanner.id() as i32, libc::SIGINT) },
+        0
+    );
+    assert!(fixture.wait().success(), "{}", fixture.log());
+
+    // A later ordinary restart must not resurrect the quarantined batch.
+    let log = fs::OpenOptions::new()
+        .append(true)
+        .open(fixture.root.join("process.log"))
+        .unwrap();
+    fixture.scanner = Command::new(env!("CARGO_BIN_EXE_scanner-rs"))
+        .current_dir(&fixture.root)
+        .arg("--config")
+        .arg(fixture.root.join("config.toml"))
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env("no_proxy", "127.0.0.1,localhost")
+        .stdout(Stdio::from(log.try_clone().unwrap()))
+        .stderr(Stdio::from(log))
+        .spawn()
+        .unwrap();
+    fixture.wait_for_heartbeats(5);
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("upload-attempts")).unwrap(),
+        "1"
+    );
+    assert!(
+        fixture.scanner.try_wait().unwrap().is_none(),
+        "{}",
+        fixture.log()
+    );
 }
 
 #[test]
