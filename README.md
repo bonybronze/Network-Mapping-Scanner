@@ -8,9 +8,9 @@
 
 [快速开始](#快速开始) · [部署指南](https://docs.abdc.world/a/DEPLOYMENT/) · [使用指南](https://docs.abdc.world/a/USAGE/) · [维护参考](https://docs.abdc.world/a/MAINTENANCE/) · [文档中心](https://docs.abdc.world/a/)
 
-## 版本与升级
+## 本次版本
 
-本次准备 **扫描器 0.1.22**，配套服务端 **0.1.31**、扫描器 **0.1.22**、控制台 **0.1.25**。release PR 待审，tag 尚未推送；更新内容见[CHANGELOG](https://docs.abdc.world/a/CHANGELOG/)，升级顺序与合并后 tag 核对见[配套发布指南](https://docs.abdc.world/s/RELEASING/)。配套服务端自 0.1.30 升级为幂等增量迁移，更旧版本须先完成传输端点迁移；模块套件使用 IPC **3**。
+本次准备 **扫描器 0.1.24**，配套服务端 **0.1.33**、扫描器 **0.1.24**、控制台 **0.1.27**。更新内容见[CHANGELOG](https://docs.abdc.world/a/CHANGELOG/)，升级顺序与合并后 tag 核对见[配套发布指南](https://docs.abdc.world/s/RELEASING/)。
 
 ## 扫描能力
 
