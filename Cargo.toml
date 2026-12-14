@@ -1,6 +1,6 @@
 [package]
 name = "cyberspace-mapping-scanner"
-version = "0.1.22"
+version = "0.1.23"
 edition = "2024"
 description = "Cyberspace Mapping Scanner (experimental)"
 homepage = "https://docs.abdc.world/a/"
