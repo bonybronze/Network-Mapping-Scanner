@@ -8,7 +8,7 @@
 
 ## 本次版本
 
-扫描器 **0.1.22**；配套服务端 **0.1.31**、扫描器 **0.1.22**、控制台 **0.1.25**。变更见[更新日志](CHANGELOG.md)，迁移、IPC 3 与发布次序见[配套发布指南](https://docs.abdc.world/s/RELEASING/)。release PR 待审，不表示制品已发布。
+本次准备 **扫描器 0.1.24**，配套服务端 **0.1.33**、扫描器 **0.1.24**、控制台 **0.1.27**。更新内容见[CHANGELOG](https://docs.abdc.world/a/CHANGELOG/)，升级顺序与合并后 tag 核对见[配套发布指南](https://docs.abdc.world/s/RELEASING/)。
 
 ## 版本更新
 
