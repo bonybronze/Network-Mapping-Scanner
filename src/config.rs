@@ -15,7 +15,7 @@ pub(crate) fn load(path: &str) -> Result<LoadedConfig, ScannerError> {
         .map_err(|e| ScannerError::Config(format!("cannot read config file {}: {}", path, e)))?;
 
     // Parse for type checking, but keep the raw string for later edits.
-    let doc: toml_edit::ImDocument<String> = raw
+    let doc: toml_edit::Document<String> = raw
         .parse()
         .map_err(|e| ScannerError::Config(format!("failed to parse config {}: {}", path, e)))?;
 

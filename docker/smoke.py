@@ -67,7 +67,7 @@ def postgres_ready(container):
 
 def https_request(container, path, *, body=False):
     options = ['curl', '--silent', '--show-error', '--max-time', '5', '--cacert',
-               '/etc/network-mapping/tls/ca.pem', '--resolve', 'localhost:9999:127.0.0.1']
+               '/etc/cyberspace-mapping/tls/ca.pem', '--resolve', 'localhost:9999:127.0.0.1']
     if body:
         options.append('--fail')
     else:
@@ -135,11 +135,11 @@ def main():
             bundled = '/opt/nuclei-templates/bundled'
             template_revision = docker('run', '--rm', '--entrypoint', 'cat', image,
                                        bundled+'/NM-BUNDLED-REVISION').stdout.splitlines()
-            assert template_revision == [labels['io.network-mapping.nuclei-templates.version'],
-                                         labels['io.network-mapping.nuclei-templates.revision']]
+            assert template_revision == [labels['io.cyberspace-mapping.nuclei-templates.version'],
+                                         labels['io.cyberspace-mapping.nuclei-templates.revision']]
             catalog = docker('run', '--rm', '--read-only', '--network', 'none',
                              '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
-                             '--tmpfs', '/var/lib/network-mapping-scanner:rw,size=128m',
+                             '--tmpfs', '/var/lib/cyberspace-mapping-scanner:rw,size=128m',
                              '--entrypoint', 'nuclei', image, '-tl', '-t', bundled+'/http/technologies',
                              '-update-template-dir', bundled, '-disable-update-check',
                              '-disable-unsigned-templates', '-no-interactsh')
@@ -187,10 +187,10 @@ def main():
                        containers=(es_name, pg_name))
             server = namespace+'-server'
             start(server, image, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-                  '-e', 'SERVER_TLS_NAME=localhost', '--mount', f'type=bind,src={directory},dst=/etc/network-mapping,readonly',
+                  '-e', 'SERVER_TLS_NAME=localhost', '--mount', f'type=bind,src={directory},dst=/etc/cyberspace-mapping,readonly',
                   '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
-                  '--tmpfs', '/var/lib/network-mapping:rw,uid=10001,gid=10001,mode=0700',
-                  '--tmpfs', '/var/log/network-mapping:rw,uid=10001,gid=10001,mode=0700')
+                  '--tmpfs', '/var/lib/cyberspace-mapping:rw,uid=10001,gid=10001,mode=0700',
+                  '--tmpfs', '/var/log/cyberspace-mapping:rw,uid=10001,gid=10001,mode=0700')
 
             wait_until(lambda: https_ready(server), 'HTTPS login did not become ready',
                        containers=(es_name, pg_name, server))

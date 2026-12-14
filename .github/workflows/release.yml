@@ -103,7 +103,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          for scanner_binary in scanner-rs scanner-worker scanner-package; do
+          for scanner_binary in cyberspace-mapping-scanner scanner-worker scanner-package; do
             binary_path="target/$BUILD_TARGET/release/$scanner_binary"
 
             required_glibc="$({
@@ -129,7 +129,7 @@ jobs:
         run: |
           set -euo pipefail
           required_glibc="$({
-            objdump -T "target/$BUILD_TARGET/release/scanner-rs" \
+            objdump -T "target/$BUILD_TARGET/release/cyberspace-mapping-scanner" \
               | sed -n 's/.*GLIBC_\([0-9][0-9.]*\).*/\1/p'
           } | sort -V | tail -n 1)"
           if [[ -z "$required_glibc" ]]; then
@@ -146,7 +146,7 @@ jobs:
         if: endsWith(matrix.target, '-musl')
         run: |
           set -euo pipefail
-          binary="target/$BUILD_TARGET/release/scanner-rs"
+          binary="target/$BUILD_TARGET/release/cyberspace-mapping-scanner"
           readelf -l "$binary" > "$RUNNER_TEMP/musl-program-headers.txt"
           readelf -d "$binary" > "$RUNNER_TEMP/musl-dynamic-section.txt"
           if grep -q 'INTERP' "$RUNNER_TEMP/musl-program-headers.txt"; then
@@ -165,7 +165,7 @@ jobs:
         run: |
           set -euo pipefail
           package_id="$(cargo pkgid)"
-          version="${package_id##*@}"
+          version="${package_id##*[@#]}"
           if [[ -z "$version" || "$version" == "$package_id" ]]; then
             echo 'Unable to read scanner version from Cargo.toml' >&2
             exit 1
@@ -174,7 +174,7 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version v$version" >&2
             exit 1
           fi
-          archive="network-mapping-scanner-v${version}-${BUILD_TARGET}"
+          archive="cyberspace-mapping-scanner-v${version}-${BUILD_TARGET}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "archive=$archive" >> "$GITHUB_OUTPUT"
 
@@ -184,13 +184,14 @@ jobs:
           ARCHIVE_NAME: ${{ steps.package.outputs.archive }}
         run: |
           set -euo pipefail
-          test -x "target/$BUILD_TARGET/release/scanner-rs"
+          test -x "target/$BUILD_TARGET/release/cyberspace-mapping-scanner"
 
-          stage_parent="$RUNNER_TEMP/network-mapping-scanner-release"
+          stage_parent="$RUNNER_TEMP/cyberspace-mapping-scanner-release"
           package_root="$stage_parent/$ARCHIVE_NAME"
 
           mkdir -p "$package_root" release
-          install -m 0755 "target/$BUILD_TARGET/release/scanner-rs" "$package_root/scanner-rs"
+          install -m 0755 "target/$BUILD_TARGET/release/cyberspace-mapping-scanner" "$package_root/cyberspace-mapping-scanner"
+          ln -s cyberspace-mapping-scanner "$package_root/scanner-rs"
           install -m 0755 "target/$BUILD_TARGET/release/scanner-worker" "$package_root/scanner-worker"
           install -m 0755 "target/$BUILD_TARGET/release/scanner-package" "$package_root/scanner-package"
           install -m 0644 config.toml "$package_root/config.example.toml"
@@ -240,7 +241,7 @@ jobs:
       - name: Download release archives
         uses: actions/download-artifact@v8
         with:
-          pattern: network-mapping-scanner-v*
+          pattern: cyberspace-mapping-scanner-v*
           path: release
           merge-multiple: true
 

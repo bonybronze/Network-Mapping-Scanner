@@ -39,7 +39,7 @@ RUN sed -i '/^masscan_output_mode =/d; /^masscan_wait_seconds =/d; /^masscan_max
 RUN cargo fmt --check
 RUN cargo clippy --locked --all-targets
 RUN cargo test --locked --all-targets
-RUN cargo build --locked --release --bins && mkdir /out && install -m 0755 target/release/scanner-rs target/release/scanner-worker target/release/scanner-package /out/
+RUN cargo build --locked --release --bins && mkdir /out && install -m 0755 target/release/cyberspace-mapping-scanner target/release/scanner-worker target/release/scanner-package /out/
 
 FROM golang:1.27.2-bookworm@sha256:5cf287a799e6b94384bad13d16b14904c531f51ba65792237e122ce42b392f61 AS tools-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
@@ -86,9 +86,14 @@ RUN test "${#NUCLEI_TEMPLATES_REVISION}" = 40 \
 
 FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587 AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 libpcap0.8 && rm -rf /var/lib/apt/lists/* \
-    && install -d -m 0700 /var/lib/network-mapping-scanner /var/log/network-mapping-scanner /root/.config/zgrab2
-WORKDIR /opt/network-mapping-scanner
-COPY --from=rust-builder /out/scanner-rs /out/scanner-worker /out/scanner-package /usr/local/bin/
+    && install -d -m 0700 /var/lib/cyberspace-mapping-scanner /var/log/cyberspace-mapping-scanner /root/.config/zgrab2 \
+    && install -d /opt/cyberspace-mapping-scanner \
+    && ln -s cyberspace-mapping-scanner /opt/network-mapping-scanner \
+    && ln -s cyberspace-mapping-scanner /var/lib/network-mapping-scanner \
+    && ln -s cyberspace-mapping-scanner /var/log/network-mapping-scanner
+WORKDIR /opt/cyberspace-mapping-scanner
+COPY --from=rust-builder /out/cyberspace-mapping-scanner /out/scanner-worker /out/scanner-package /usr/local/bin/
+RUN ln -s cyberspace-mapping-scanner /usr/local/bin/scanner-rs
 COPY --from=tools-builder /out/masscan /out/zgrab2 /out/nuclei /usr/local/bin/
 COPY --from=tools-builder /out/zgrab2-blocklist.conf /root/.config/zgrab2/blocklist.conf
 COPY --from=tools-builder /out/licenses ./licenses
@@ -101,16 +106,16 @@ ARG REVISION=unknown
 ARG TARGETARCH
 ARG NUCLEI_TEMPLATES_VERSION=v10.5.0
 ARG NUCLEI_TEMPLATES_REVISION=f8b8b8dcd70d93826c3767e1829ef8243af9f03b
-LABEL org.opencontainers.image.title="network-mapping-scanner" \
+LABEL org.opencontainers.image.title="cyberspace-mapping-scanner" \
       org.opencontainers.image.source="https://github.com/wshijiang/Network-Mapping-Scanner" \
       org.opencontainers.image.version=$VERSION \
       org.opencontainers.image.revision=$REVISION \
-      io.network-mapping.nuclei-templates.version=$NUCLEI_TEMPLATES_VERSION \
-      io.network-mapping.nuclei-templates.revision=$NUCLEI_TEMPLATES_REVISION
+      io.cyberspace-mapping.nuclei-templates.version=$NUCLEI_TEMPLATES_VERSION \
+      io.cyberspace-mapping.nuclei-templates.revision=$NUCLEI_TEMPLATES_REVISION
 RUN printf 'scanner-version=%s\nscanner-commit=%s\narchitecture=%s\nrust=1.99.0\ngo=1.27.2\nmasscan-commit=06902c40d1494881c17b7968ef530e1d6bbd320c\nzgrab2-commit=835aa53808aed88b4c3e017d623b374fb26dca95\nnuclei-commit=a8c88feb4a1c8e961b7902534ce3af97e9d524a4\n' "$VERSION" "$REVISION" "$TARGETARCH" > BUILD-INFO
 RUN printf 'nuclei-templates-version=%s\nnuclei-templates-commit=%s\n' "$NUCLEI_TEMPLATES_VERSION" "$NUCLEI_TEMPLATES_REVISION" >> BUILD-INFO
 # Existing shutdown handling listens for SIGINT; use the same signal in Compose.
 STOPSIGNAL SIGINT
-ENV XDG_CONFIG_HOME=/var/lib/network-mapping-scanner/config XDG_CACHE_HOME=/var/lib/network-mapping-scanner/cache NM_DEPLOYMENT=docker
-ENTRYPOINT ["scanner-rs"]
-CMD ["--config-source", "env", "--database", "/var/lib/network-mapping-scanner/scanner-state.sqlite3", "--state-file", "/var/lib/network-mapping-scanner/scanner-state.json", "--log-directory", "/var/log/network-mapping-scanner"]
+ENV XDG_CONFIG_HOME=/var/lib/cyberspace-mapping-scanner/config XDG_CACHE_HOME=/var/lib/cyberspace-mapping-scanner/cache NM_DEPLOYMENT=docker
+ENTRYPOINT ["cyberspace-mapping-scanner"]
+CMD ["--config-source", "env", "--database", "/var/lib/cyberspace-mapping-scanner/scanner-state.sqlite3", "--state-file", "/var/lib/cyberspace-mapping-scanner/scanner-state.json", "--log-directory", "/var/log/cyberspace-mapping-scanner"]

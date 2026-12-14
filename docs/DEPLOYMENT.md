@@ -2,13 +2,17 @@
 
 [项目首页](../README.md) · [文档中心](README.md) · [Docker 部署](DOCKER.md) · [配置与使用](USAGE.md)
 
-本文面向 Linux，覆盖部署选型、原生安装、首次注册、systemd 托管、升级与验收。先按[服务端部署指南](https://github.com/wshijiang/network-mapping/blob/main/docs/DEPLOYMENT.md)完成 PG、ES、服务端和控制台，再部署扫描节点。
+本文面向 Linux，覆盖部署选型、原生安装、首次注册、systemd 托管、升级与验收。先按[服务端部署指南](https://docs.abdc.world/s/DEPLOYMENT/)完成 PG、ES、服务端和控制台，再部署扫描节点。
 
 [部署方式](#部署方式) · [准备网络与工具](#准备网络与工具) · [原生安装](#原生安装) · [配置](#配置) · [注册与首次运行](#注册与首次运行) · [systemd 托管](#systemd-托管) · [升级与恢复](#升级与恢复) · [验收与排障](#验收与排障)
 
+## 从旧名称升级
+
+主程序改为 `cyberspace-mapping-scanner`。原生构建保留 `scanner-rs`，归档和容器提供同名兼容链接。已有部署可沿用原 systemd 单元名并更新 ExecStart。新单元提供旧名别名，请勿同时启用两份单元。保留已有配置、身份文件、状态库、Compose 项目名和数据卷。显式配置的 User-Agent 保持不变。
+
 ## 0.1.22 配套升级
 
-配套服务端 0.1.31、控制台 0.1.25；服务端自 0.1.30 升级为幂等增量迁移，无需重建 ES 索引（更旧版本须先完成传输端点迁移）。暂停分配并排空旧 generation 任务和检查点后，一起替换 Agent、Worker 与完整 IPC 3 模块包。保留节点身份、SQLite 和待上传结果，不通过清空状态重新注册完成普通升级。见[配套发布与回滚次序](https://github.com/wshijiang/network-mapping/blob/main/docs/RELEASING.md)及[模块升级](MODULE_UPDATES.md)。
+配套服务端 0.1.31、控制台 0.1.25；服务端自 0.1.30 升级为幂等增量迁移，无需重建 ES 索引（更旧版本须先完成传输端点迁移）。暂停分配并排空旧 generation 任务和检查点后，一起替换 Agent、Worker 与完整 IPC 3 模块包。保留节点身份、SQLite 和待上传结果，不通过清空状态重新注册完成普通升级。见[配套发布与回滚次序](https://docs.abdc.world/s/RELEASING/)及[模块升级](MODULE_UPDATES.md)。
 
 ## 部署方式
 
@@ -64,11 +68,11 @@ sudo install -d -o root -g root -m 0750 /var/log/network-mapping-scanner
 从源码仓库安装：
 
 ```sh
-sudo install -m 0755 target/release/scanner-rs target/release/scanner-worker target/release/scanner-package /opt/network-mapping-scanner/
+sudo install -m 0755 target/release/cyberspace-mapping-scanner target/release/scanner-worker target/release/scanner-package /opt/network-mapping-scanner/
 sudo install -m 0600 config.toml /etc/network-mapping-scanner/config.toml
 ```
 
-使用发布归档时，源文件分别换成解压目录中的 `scanner-rs`、`scanner-worker`、`scanner-package`、`config.example.toml`。仅首次安装复制配置，升级时保留已配置文件。
+使用发布归档时，源文件分别换成解压目录中的 `cyberspace-mapping-scanner`、`scanner-worker`、`scanner-package`、`config.example.toml`。仅首次安装复制配置，升级时保留已配置文件。
 
 ```text
 /opt/network-mapping-scanner/          程序与受控引擎，可按实际路径配置
@@ -134,7 +138,7 @@ enabled = false
 2. 确认该节点没有正在运行的进程，使用将来相同的配置、数据库和日志路径注册：
 
 ```sh
-sudo /opt/network-mapping-scanner/scanner-rs \
+sudo /opt/network-mapping-scanner/cyberspace-mapping-scanner \
   --config /etc/network-mapping-scanner/config.toml \
   --database /var/lib/network-mapping-scanner/scanner-state.sqlite3 \
   --state-file /var/lib/network-mapping-scanner/scanner-state.json \
@@ -146,7 +150,7 @@ sudo /opt/network-mapping-scanner/scanner-rs \
 
 ```sh
 cd /var/lib/network-mapping-scanner
-sudo /opt/network-mapping-scanner/scanner-rs \
+sudo /opt/network-mapping-scanner/cyberspace-mapping-scanner \
   --config /etc/network-mapping-scanner/config.toml \
   --database /var/lib/network-mapping-scanner/scanner-state.sqlite3 \
   --state-file /var/lib/network-mapping-scanner/scanner-state.json \
@@ -162,9 +166,9 @@ sudo /opt/network-mapping-scanner/scanner-rs \
 下面 unit 与前述目录对应。默认未启用模块模式；若启用，`modules.worker_path` 等字段也须改为正确绝对路径。
 
 ```ini
-# /etc/systemd/system/network-mapping-scanner.service
+# /etc/systemd/system/cyberspace-mapping-scanner.service
 [Unit]
-Description=Network Mapping Scanner
+Description=Cyberspace Mapping Scanner (experimental)
 After=network-online.target
 Wants=network-online.target
 
@@ -173,7 +177,7 @@ Type=simple
 User=root
 Group=root
 WorkingDirectory=/var/lib/network-mapping-scanner
-ExecStart=/opt/network-mapping-scanner/scanner-rs --config /etc/network-mapping-scanner/config.toml --database /var/lib/network-mapping-scanner/scanner-state.sqlite3 --state-file /var/lib/network-mapping-scanner/scanner-state.json --log-directory /var/log/network-mapping-scanner
+ExecStart=/opt/network-mapping-scanner/cyberspace-mapping-scanner --config /etc/network-mapping-scanner/config.toml --database /var/lib/network-mapping-scanner/scanner-state.sqlite3 --state-file /var/lib/network-mapping-scanner/scanner-state.json --log-directory /var/log/network-mapping-scanner
 Environment=XDG_CONFIG_HOME=/var/lib/network-mapping-scanner/config
 Environment=XDG_CACHE_HOME=/var/lib/network-mapping-scanner/cache
 CapabilityBoundingSet=CAP_NET_RAW
@@ -188,17 +192,18 @@ RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
+Alias=network-mapping-scanner.service
 ```
 
 当前程序处理 SIGINT，systemd 默认 SIGTERM 不会进入相同退出流程，因此必须配置 `KillSignal=SIGINT`。`KillMode=mixed` 先通知主进程取消并回收子进程，超过停止时限才终止整个进程组。90 秒是初始停止预算，应观察现场停止时长。
 
-将上述内容保存为 `/etc/systemd/system/network-mapping-scanner.service` 后执行：
+将上述内容保存为 `/etc/systemd/system/cyberspace-mapping-scanner.service` 后执行：
 
 ```sh
 sudo systemctl daemon-reload
-sudo systemctl enable --now network-mapping-scanner
-sudo systemctl status network-mapping-scanner
-sudo journalctl -u network-mapping-scanner -n 100 --no-pager
+sudo systemctl enable --now cyberspace-mapping-scanner
+sudo systemctl status cyberspace-mapping-scanner
+sudo journalctl -u cyberspace-mapping-scanner -n 100 --no-pager
 ```
 
 `network-online.target` 不保证远端 API 已就绪，短暂网络故障由重连逻辑处理。NET_RAW 是否足够还需对实际接口、引擎和任务验证；不要直接增加 privileged 或全部能力排障。引擎验证失败可能保持进程和心跳在线，但 `accepting_tasks=false`，不能只以 systemd 的 active 状态验收。
@@ -209,7 +214,7 @@ sudo journalctl -u network-mapping-scanner -n 100 --no-pager
 
 1. 记录二进制、引擎、模板版本和当前配置；确认目标版本的结果协议及 SQLite 迁移。先升级并验收服务端，再对一个扫描节点试升级，通过后逐批扩展。
 2. 暂停分配新任务，等待当前任务和上传完成；必要中断时保留检查点，下一次恢复仍需服务端确认租约/执行归属。
-3. 执行 `sudo systemctl stop network-mapping-scanner` 并确认进程与引擎退出。**停机后**备份整个 `/var/lib/network-mapping-scanner`、配置、日志及启用的模块资源；运行中直接复制 SQLite 主文件不能保证与 WAL 一致。
+3. 执行 `sudo systemctl stop cyberspace-mapping-scanner` 并确认进程与引擎退出。**停机后**备份整个 `/var/lib/network-mapping-scanner`、配置、日志及启用的模块资源；运行中直接复制 SQLite 主文件不能保证与 WAL 一致。
 4. 替换程序和计划升级的引擎，保留配置与数据目录。原生与 Docker 互迁也要先停止原进程，再迁移完整目录，并将 `--database` 指向原来的身份库；容器路径/权限按 [Docker 指南](DOCKER.md)调整。
 5. 启动并检查身份恢复、心跳、引擎、能力、任务和上传。正常升级不重新注册，不清空缓存。任务完成后还应确认 `ResultUploadCompleted` 和服务端可查询结果。
 

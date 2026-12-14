@@ -1,4 +1,6 @@
-# Network Mapping 扫描器文档
+# Cyberspace Mapping 扫描器文档
+
+> **实验性项目** · 接口、配置和数据格式可能发生不兼容变更。升级前请备份数据并在独立环境中验证。
 
 [项目首页](../README.md) · [文档维护与本地预览](DOCUMENTATION.md)
 
@@ -6,15 +8,11 @@
 
 ## 本次版本
 
-扫描器 **0.1.22**；配套服务端 **0.1.31**、扫描器 **0.1.22**、控制台 **0.1.25**。变更见[更新日志](CHANGELOG.md)，迁移、IPC 3 与发布次序见[配套发布指南](https://github.com/wshijiang/network-mapping/blob/main/docs/RELEASING.md)。release PR 待审，不表示制品已发布。
+扫描器 **0.1.22**；配套服务端 **0.1.31**、扫描器 **0.1.22**、控制台 **0.1.25**。变更见[更新日志](CHANGELOG.md)，迁移、IPC 3 与发布次序见[配套发布指南](https://docs.abdc.world/s/RELEASING/)。release PR 待审，不表示制品已发布。
 
 ## 版本更新
 
-| 文档 | 内容 |
-| --- | --- |
-| [更新日志](CHANGELOG.md) | 自上次发布 tag 以来的扫描端变动、固定比较范围与升级兼容注意 |
-| [DNS 与 VNC 服务识别扩展计划](https://github.com/wshijiang/network-mapping/blob/main/docs/DNS_DOH_DOT_VNC_PLAN.md) | DNS TCP/UDP、DoH/DoT、VNC 已接入；历史分批设计及验收边界 |
-| [工业与物联网服务识别扩展计划](https://github.com/wshijiang/network-mapping/blob/main/docs/INDUSTRIAL_SERVICE_DETECTION_PLAN.md) | Modbus TCP、EtherNet/IP、S7、OPC UA、BACnet/IP 及原生 MQTT/MQTTS；精确子集以支持矩阵为准 |
+请参见 [更新日志](CHANGELOG.md)  自上次发布 tag 以来的扫描端变动、固定比较范围与升级兼容注意
 
 ## 从这里开始
 
@@ -69,9 +67,9 @@
 
 | 组件 | 文档职责 | 入口 |
 | --- | --- | --- |
-| 服务端 | 系统部署、扫描协议、存储、运维及外部 API | [服务端文档中心](https://github.com/wshijiang/network-mapping/blob/main/docs/README.md) |
-| 扫描器 | 节点部署、引擎配置、执行恢复及本地诊断 | [扫描器文档中心](https://github.com/wshijiang/Network-Mapping-Scanner/blob/main/docs/README.md) |
-| Web 控制台 | 页面操作、前端集成、组件及交互验证 | [Web 文档中心](https://github.com/wshijiang/network-mapping-vue/blob/main/docs/README.md) |
+| 服务端 | 系统部署、扫描协议、存储、运维及外部 API | [服务端文档中心](https://docs.abdc.world/s/) |
+| 扫描器 | 节点部署、引擎配置、执行恢复及本地诊断 | [扫描器文档中心](https://docs.abdc.world/a/) |
+| Web 控制台 | 页面操作、前端集成、组件及交互验证 | [Web 文档中心](https://docs.abdc.world/w/) |
 
 ## 文档维护
 

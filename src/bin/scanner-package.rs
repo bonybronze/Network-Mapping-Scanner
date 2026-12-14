@@ -1,3 +1,3 @@
 fn main() -> std::process::ExitCode {
-    scanner_rs::package_main()
+    cyberspace_mapping_scanner::package_main()
 }

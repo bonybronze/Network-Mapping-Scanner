@@ -57,10 +57,10 @@ use uuid::Uuid;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "scanner-rs",
+    name = env!("CARGO_PKG_NAME"),
     version,
-    about = "Network port scanner orchestrator",
-    after_help = "原生：scanner-rs --config ./config.toml --health-check\nDocker：docker compose exec scanner scanner-rs --config-source env --database /var/lib/network-mapping-scanner/scanner-state.sqlite3 --log-directory /var/log/network-mapping-scanner --health-check"
+    about = env!("CARGO_PKG_DESCRIPTION"),
+    after_help = "原生：cyberspace-mapping-scanner --config ./config.toml --health-check\nDocker：docker compose exec scanner cyberspace-mapping-scanner --config-source env --database /var/lib/cyberspace-mapping-scanner/scanner-state.sqlite3 --log-directory /var/log/cyberspace-mapping-scanner --health-check"
 )]
 struct Cli {
     /// 配置来源：原生默认 file，Docker 默认 env，也可挂载 TOML 使用 file

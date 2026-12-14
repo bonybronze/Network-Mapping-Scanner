@@ -2,7 +2,7 @@
 
 ## 项目概述
 
-`scanner-rs` 是一个网络扫描编排器。支持扫描器注册认证、从 HTTP API 获取扫描目标、调用 masscan 发现开放端口、调用 zgrab2 执行应用层服务识别，并以 JSON 格式通过 HTTPS POST 上报结果。
+`cyberspace-mapping-scanner` 是一个网络扫描编排器。支持扫描器注册认证、从 HTTP API 获取扫描目标、调用 masscan 发现开放端口、调用 zgrab2 执行应用层服务识别，并以 JSON 格式通过 HTTPS POST 上报结果。
 
 - **语言**：Rust（edition 2024）
 - **运行时**：tokio 异步
@@ -577,7 +577,7 @@ TOML 保存本地部署配置；支持远程调整的扫描参数还会与服务
 ## 命令行
 
 ```
-scanner-rs [OPTIONS]
+cyberspace-mapping-scanner [OPTIONS]
 
   -c, --health-check      仅执行健康检查（不扫描）
   -d, --debug             启用 DEBUG 日志
@@ -598,7 +598,7 @@ scanner-rs [OPTIONS]
 ### 首次注册
 
 ```bash
-scanner-rs --id "019eb66c-..." --token "sLJiUUS6..."
+cyberspace-mapping-scanner --id "019eb66c-..." --token "sLJiUUS6..."
 ```
 
 1. 从 CLI 读取 `--id` 和 `--token`
@@ -617,7 +617,7 @@ JSON 待上传结果，不允许改成另一 scanner ID；需先用原身份完�
 
 ```bash
 # 从 SQLite 读取已有身份，直接启动扫描
-scanner-rs
+cyberspace-mapping-scanner
 ```
 
 ---
@@ -626,7 +626,7 @@ scanner-rs
 
 ```
 ┌─────────────┐ GET /api/task/apply + Bearer ┌──────────────┐
-│  target API │ ◄────────────────────────── │  scanner-rs  │
+│  target API │ ◄────────────────────────── │  cyberspace-mapping-scanner  │
 │  (c_server) │ ──────── JSON ────────────► │              │
 └─────────────┘                             │  ① fetch     │
                                             │  ② deserialize│
@@ -741,24 +741,24 @@ cargo build --release
 
 ```bash
 # 首次：注册扫描器
-./target/release/scanner-rs --id "019eb66c-..." --token "reg-code"
+./target/release/cyberspace-mapping-scanner --id "019eb66c-..." --token "reg-code"
 
 # 后续：直接运行
-./target/release/scanner-rs
+./target/release/cyberspace-mapping-scanner
 
 # 指定配置文件
-./target/release/scanner-rs --config /etc/scanner/config.toml
+./target/release/cyberspace-mapping-scanner --config /etc/scanner/config.toml
 
 # 将身份和待上传状态放在持久数据目录
-./target/release/scanner-rs \
+./target/release/cyberspace-mapping-scanner \
   --config /etc/scanner/config.toml \
   --database /var/lib/network-mapping-scanner/scanner-state.sqlite3
 
 # 健康检查
-./target/release/scanner-rs --health-check
+./target/release/cyberspace-mapping-scanner --health-check
 
 # 系统信息
-./target/release/scanner-rs --get-system-info
+./target/release/cyberspace-mapping-scanner --get-system-info
 ```
 
 ### 测试
@@ -832,7 +832,7 @@ request/response。协议版本 1、2 仍可用于滚动升级，但版本 2 不
 | stderr | 人类可读，含文件+行号 |
 | `./logs/scanner.log.YYYY-MM-DD` | JSON，按日滚动 |
 
-级别：默认 `INFO`，`--debug` 启用 `DEBUG`。如果设置了 `RUST_LOG`，其过滤规则优先于 CLI 默认级别，例如 `RUST_LOG=scanner_rs=debug scanner-rs`。
+级别：默认 `INFO`，`--debug` 启用 `DEBUG`。如果设置了 `RUST_LOG`，其过滤规则优先于 CLI 默认级别，例如 `RUST_LOG=cyberspace_mapping_scanner=debug cyberspace-mapping-scanner`。
 
 DEBUG 日志覆盖配置加载、启动模式、任务 HTTP 状态、任务上下文、心跳与服务端命令、masscan 启动参数和进程状态、masscan stderr、输出解析统计、缓存及上传状态、重试延迟和退出清理。日志不会记录注册令牌、运行令牌或 HTTP `Authorization` 头；但会包含扫描目标、端口和扫描器输出，需按敏感运维数据保护日志文件。
 
@@ -865,6 +865,6 @@ DEBUG 日志覆盖配置加载、启动模式、任务 HTTP 状态、任务上�
 紧凑字段保持原始 JSON 路径，逐项检查序列化后的大小；响应头统一保留为 `server` 数组。
 新增字段应同步服务端协议适配与固定样本，不能把未知字段名或软件包版本当作系统版本。
 回归检查：`cargo test --locked scan::engines::zgrab2`，并检查上传批次大小约束。
-服务端规则、权限和历史重算见[识别维护说明](https://github.com/wshijiang/network-mapping/blob/main/docs/OS_DETECTION_DEVELOPMENT.md)。
+服务端规则、权限和历史重算见[识别维护说明](https://docs.abdc.world/s/OS_DETECTION_DEVELOPMENT/)。
 
 服务识别与上传的基准、计时日志和分阶段定位方法见 [性能核查](SCAN_PERFORMANCE.md)。

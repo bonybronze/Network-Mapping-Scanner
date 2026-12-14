@@ -4,7 +4,7 @@
 确认这些数据不再需要时，可以在扫描器停止后执行：
 
 ```sh
-scanner-rs --config config.toml cache clear
+cyberspace-mapping-scanner --config config.toml cache clear
 ```
 
 命令默认只清除当前配置所对应服务端 origin 的 `pending_upload` 及其关联 `observation`。
@@ -12,20 +12,20 @@ scanner-rs --config config.toml cache clear
 非交互环境必须显式使用 `--yes`：
 
 ```sh
-scanner-rs --config config.toml cache clear --yes
+cyberspace-mapping-scanner --config config.toml cache clear --yes
 ```
 
 其他选项：
 
 ```sh
 # 只检查，不修改状态库或旧 JSON 文件
-scanner-rs cache clear --dry-run
+cyberspace-mapping-scanner cache clear --dry-run
 
 # 清除状态库中所有服务端 origin 的待上传结果
-scanner-rs cache clear --all-origins --yes
+cyberspace-mapping-scanner cache clear --all-origins --yes
 
 # 同时清除服务端下发的运行时配置缓存，身份仍然保留
-scanner-rs cache clear --include-runtime-config --yes
+cyberspace-mapping-scanner cache clear --include-runtime-config --yes
 ```
 
 如果 `--state-file` 指定的旧版 JSON 状态文件仍存在，成功清理 SQLite 后也会删除该活动

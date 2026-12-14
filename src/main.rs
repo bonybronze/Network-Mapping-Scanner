@@ -1,4 +1,4 @@
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
-    scanner_rs::agent_main().await
+    cyberspace_mapping_scanner::agent_main().await
 }

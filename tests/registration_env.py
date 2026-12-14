@@ -1,11 +1,11 @@
 """Process-level env registration regression; only talks to a local HTTPS fixture.
 
-Run after cargo build: python3 tests/registration_env.py target/debug/scanner-rs
+Run after cargo build: python3 tests/registration_env.py target/debug/cyberspace-mapping-scanner
 Requires Python 3 and OpenSSL; no real scanning tools or remote server are used.
 """
 import http.server, ssl, threading, subprocess, tempfile, pathlib, os, sqlite3, json, time, signal, uuid
 import sys
-BINARY=str(pathlib.Path(sys.argv[1] if len(sys.argv)>1 else 'target/debug/scanner-rs').resolve())
+BINARY=str(pathlib.Path(sys.argv[1] if len(sys.argv)>1 else 'target/debug/cyberspace-mapping-scanner').resolve())
 with tempfile.TemporaryDirectory(prefix='registration-check-') as tmp:
     root=pathlib.Path(tmp)
     subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-keyout',str(root/'key.pem'),'-out',str(root/'cert.pem')],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)

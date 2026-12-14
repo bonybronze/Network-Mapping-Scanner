@@ -43,4 +43,4 @@ jobs:
           ZGRAB2_TEST_BINARY="$RUNNER_TEMP/zgrab2" cargo test --locked --lib real_zgrab -- --ignored
       - run: cargo build --locked --release --bins
       - name: Verify env registration and restart recovery against local HTTPS fixture
-        run: python3 tests/registration_env.py target/release/scanner-rs
+        run: python3 tests/registration_env.py target/release/cyberspace-mapping-scanner

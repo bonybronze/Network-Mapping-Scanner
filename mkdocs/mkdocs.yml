@@ -1,6 +1,6 @@
-site_name: Network Mapping Scanner 文档
-site_description: 网络测绘系统扫描器技术文档
-site_url: https://blog.abdc.world
+site_name: Cyberspace Mapping Scanner 文档（实验性）
+site_description: Cyberspace Mapping Scanner 实验性项目文档
+site_url: https://docs.abdc.world/a/
 
 docs_dir: ../docs
 site_dir: site
@@ -67,7 +67,7 @@ hooks:
   - hooks.py
 
 repo_url: https://github.com/wshijiang/Network-Mapping-Scanner
-repo_name: wshijiang/Network-Mapping-Scanner
+repo_name: wshijiang/cyberspace-mapping-scanner
 edit_uri: edit/main/docs/
 
 markdown_extensions:
@@ -99,7 +99,7 @@ extra:
 
 # 版权信息
 copyright: >
-  Copyright &copy; 2026 Network Mapping Project.
+  Copyright &copy; 2026 Cyberspace Mapping Project.
   All rights reserved.
   <br>
 

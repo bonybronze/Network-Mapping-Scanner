@@ -1,16 +1,16 @@
 # Scanner deployment
 
-[Documentation](README.md) · [Complete deployment reference (Chinese)](https://github.com/wshijiang/Network-Mapping-Scanner/blob/main/docs/DEPLOYMENT.md)
+[Documentation](README.md) · [Complete deployment reference (Chinese)](https://docs.abdc.world/a/DEPLOYMENT/)
 
 ## Prepare the server and engines
 
-Deploy PostgreSQL, Elasticsearch, the Network Mapping server and Web console before installing scanner nodes. Scanners connect to the server over trusted HTTPS; they do not need direct PostgreSQL or Elasticsearch access.
+Deploy PostgreSQL, Elasticsearch, the Cyberspace Mapping server and Web console before installing scanner nodes. Scanners connect to the server over trusted HTTPS; they do not need direct PostgreSQL or Elasticsearch access.
 
-Linux source/release installations require the relevant external engines: masscan for ports, zgrab2 at commit `835aa53808aed88b4c3e017d623b374fb26dca95` for service detection (v1.0.0 lacks RDP), and Nuclei plus reviewed signed templates for vulnerability scans. Release archives contain the Rust programs, not those external engines. The container image includes pinned engines and official templates; see the [Docker guide (Chinese)](https://github.com/wshijiang/Network-Mapping-Scanner/blob/main/docs/DOCKER.md).
+Linux source/release installations require the relevant external engines: masscan for ports, zgrab2 at commit `835aa53808aed88b4c3e017d623b374fb26dca95` for service detection (v1.0.0 lacks RDP), and Nuclei plus reviewed signed templates for vulnerability scans. Release archives contain the Rust programs, not those external engines. The container image includes pinned engines and official templates; see the [Docker guide (Chinese)](https://docs.abdc.world/a/DOCKER/).
 
 ```sh
-git clone https://github.com/wshijiang/Network-Mapping-Scanner.git
-cd Network-Mapping-Scanner
+git clone https://github.com/wshijiang/Network-Mapping-Scanner.git cyberspace-mapping-scanner
+cd cyberspace-mapping-scanner
 cargo build --locked --release --bins
 ```
 
@@ -23,14 +23,14 @@ Edit the complete `config.toml`: set `scanner.c_server` (hostname/IP only), `sca
 Create a scanner in the console and use its ID and one-time registration token:
 
 ```sh
-./target/release/scanner-rs --config config.toml \
+./target/release/cyberspace-mapping-scanner --config config.toml \
   --id '<scanner-id>' --token '<registration-token>'
 ```
 
 Successful registration stores the identity in local SQLite and exits. Start the scan loop using the same working directory and database path, without registration parameters:
 
 ```sh
-./target/release/scanner-rs --config config.toml
+./target/release/cyberspace-mapping-scanner --config config.toml
 ```
 
 Each node needs its own identity and state directory. The default database is `./scanner-state.sqlite3`; `--database` selects a different path. It contains a runtime token. Store the complete state directory on restricted persistent local storage, including SQLite auxiliary files and diagnostic state. Do not clone a registered identity across nodes or clear pending uploads during normal upgrades.
@@ -41,9 +41,9 @@ Confirm trusted HTTPS access, successful registration/heartbeats and advertised 
 
 Interrupted heartbeat or task response bodies are retried with backoff; a complete response that cannot be decoded remains a protocol error. An unrecoverable runtime error exits with a nonzero status, allowing a supervisor configured to restart on failure to restart the scanner. A normal SIGINT shutdown exits successfully. Inspect logs and correct persistent failures, and retain the state directory for recovery.
 
-Agent, Worker and module packages must be compatible. Current native service expansion uses IPC 3; legacy IPC 2 and UDP-library-only notes describe historical stages. Follow [module upgrade instructions (Chinese)](https://github.com/wshijiang/Network-Mapping-Scanner/blob/main/docs/MODULE_UPDATES.md) and the [current protocol matrix](https://github.com/wshijiang/network-mapping/blob/main/docs/SERVICE_PROTOCOLS.md), including server transport-endpoint migration.
+Agent, Worker and module packages must be compatible. Current native service expansion uses IPC 3; legacy IPC 2 and UDP-library-only notes describe historical stages. Follow [module upgrade instructions (Chinese)](https://docs.abdc.world/a/MODULE_UPDATES/) and the [current protocol matrix](https://docs.abdc.world/s/SERVICE_PROTOCOLS/), including server transport-endpoint migration.
 
-Preserve identity, leases, checkpoints, diagnostics and pending uploads. Stop and replace according to the [recovery guide (Chinese)](https://github.com/wshijiang/Network-Mapping-Scanner/blob/main/docs/recovery.md); do not re-register merely to upgrade. Protocol evidence and authentication rejection do not imply successful login, ownership or an open source port.
+Preserve identity, leases, checkpoints, diagnostics and pending uploads. Stop and replace according to the [recovery guide (Chinese)](https://docs.abdc.world/a/recovery/); do not re-register merely to upgrade. Protocol evidence and authentication rejection do not imply successful login, ownership or an open source port.
 
 ## Documentation languages
 

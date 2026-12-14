@@ -1,21 +1,80 @@
 # Docker 扫描端部署
 
+> **更名兼容** · 新镜像名仅适用于更名后发布的版本。使用历史版本时请保留原镜像地址和标签。升级时保留原 Compose 项目名和挂载路径，以便继续使用原有数据卷。
+
 启动配置检查兼容文件部署和 Docker env 配置；终端、日志及控制端 Web 提示见 [启动配置检查](CONFIG_CHECK.md)。
 
 [项目首页](../README.md) · [部署总览与原生安装](DEPLOYMENT.md) · [文档中心](README.md) · [masscan](MASSCAN.md) · [恢复](recovery.md)
 
-镜像 `ghcr.io/wshijiang/network-mapping-scanner` 支持 Linux AMD64/ARM64，包含 scanner-rs、
+镜像 `ghcr.io/wshijiang/cyberspace-mapping-scanner` 支持 Linux AMD64/ARM64，包含 cyberspace-mapping-scanner、
 官方 masscan 1.3.2、zgrab2 master 快照 `835aa538`（2026-10-22 UTC，含 RDP） 和 Nuclei v3.11.1。全部工具固定提交，Nuclei 默认关闭，
 镜像内置官方最新稳定版模板，CI 在 prepare 中解析一次不可变提交供两种架构共用。许可证及对应源码见 [第三方工具说明](../docker/THIRD_PARTY.md)。
 Rust 1.98.0、Go 1.26.8 与运行环境均基于 Debian 12，基础镜像固定多架构 digest。
 
-使用已有镜像无需本地编译。先完成服务端部署，所有命令从 `Network-Mapping-Scanner/` 运行；需要 Docker Engine 与 Compose ≥ 2.20，host 网络面向 Linux 主机。
+使用已有镜像无需本地编译。先完成服务端部署；以下命令从准备好的 `cyberspace-mapping-scanner/` 目录运行，需要 Docker Engine 与 Compose ≥ 2.20，host 网络面向 Linux 主机。
 
 [准备配置](#准备运行配置) · [注册与启动](#首次注册与运行) · [节点验收](#nuclei-与节点验收) · [升级与恢复](#升级与恢复) · [常见问题](#常见问题) · [本地构建](#可选本地构建) · [CI 发布](#github-自动构建与发布)
 
+## 首次部署：同机扫描节点
+
+服务端和浏览器均在同一台 Linux 主机，且服务端已按[服务端 Docker 快速部署](https://docs.abdc.world/s/DOCKER/)配置本机 HTTP 时，可按以下步骤启动扫描器。所选服务端和扫描端版本必须都支持 Docker 本机 HTTP；旧版可能不支持。远程节点请使用[HTTPS 连接](#连接协议)。
+
+> 扫描端 `v0.1.22` 不支持此本机 HTTP 配置；服务端 `v0.1.31` 同样不支持。使用这组已发布版本时按下方[HTTPS 步骤](#远程扫描节点)部署，包含同机 HTTPS 场景，不要添加 `NM__SCANNER__SERVER_SCHEME`。
+
+### 1. 下载对应版本的示例
+
+确认已安装 Linux Docker Engine、Docker Compose 2.20 以上及 `wget`。host 网络与原始套接字权限以 Linux Docker Engine 为目标，Docker Desktop 和 rootless 环境未验证。服务端必须已经启动并能登录。
+
+从[扫描端 Releases](https://github.com/wshijiang/cyberspace-mapping-scanner/releases)选择与服务端兼容且支持本机 HTTP 的已发布版本。将下面的 `SCANNER_TAG` 改为该版本的**实际 Git 标签**；扫描端和服务端版本号独立。首次安装在空目录运行：
+
+```sh
+SCANNER_TAG='替换为扫描端发布标签'
+mkdir -p cyberspace-mapping-scanner/docker/runtime
+cd cyberspace-mapping-scanner
+wget -O docker/compose.example.yml "https://raw.githubusercontent.com/wshijiang/cyberspace-mapping-scanner/${SCANNER_TAG}/docker/compose.example.yml"
+wget -O docker/.env.example "https://raw.githubusercontent.com/wshijiang/cyberspace-mapping-scanner/${SCANNER_TAG}/docker/.env.example"
+cp -n docker/.env.example docker/.env
+chmod 0600 docker/.env
+```
+
+若返回 404，先检查标签、仓库权限和版本是否包含 Docker 示例。下载的模板可能使用旧镜像名称，以该版本发布说明和模板为准。以下命令在 `cyberspace-mapping-scanner/` 执行；不要覆盖已有节点的配置或数据卷。
+
+### 2. 创建身份并填写配置
+
+登录服务端控制台，打开侧栏**扫描器**，在“创建扫描器”填写名称并提交。立即复制页面仅展示一次的 Scanner ID 和 Registration Token。在 `docker/.env` 修改已有行：
+
+```dotenv
+SCANNER_IMAGE=所选版本实际存在的扫描端镜像及标签
+NM__SCANNER__C_SERVER=127.0.0.1
+NM__SCANNER__C_PORT=9999
+NM__SCANNER__SERVER_SCHEME=http
+NM__REGISTRATION__SCANNER_ID=控制台返回的UUID
+NM__REGISTRATION__TOKEN=控制台返回的一次性Token
+```
+
+端口与服务端宿主机发布端口一致；保持模板的默认扫描速率和 TLS 校验设置。不要重复添加同名行。上述 HTTP 模式只允许回环 IP，跨主机使用 HTTPS。`SCANNER_IMAGE` 的仓库名称和标签应取自所选版本的发布说明，不能保留占位符。
+
+### 3. 启动并验收
+
+```sh
+docker compose --env-file docker/.env -f docker/compose.example.yml config --quiet
+docker compose --env-file docker/.env -f docker/compose.example.yml pull
+docker compose --env-file docker/.env -f docker/compose.example.yml up -d
+docker compose --env-file docker/.env -f docker/compose.example.yml ps
+docker compose --env-file docker/.env -f docker/compose.example.yml logs --tail=100 scanner
+```
+
+首次启动会注册并继续运行。在控制台确认节点在线、持续心跳且可接收任务，再通过**创建任务**对一个已授权目标的少量已知端口测试，并在任务列表和资产搜索检查结果。只有容器运行并不代表节点已成功接任务。
+
+成功注册后从 `.env` 删除一次性 Token，在任务边界运行 `docker compose --env-file docker/.env -f docker/compose.example.yml up -d --force-recreate scanner`，确认原身份恢复。数据卷包含身份和待上传状态，应长期保留；Token 已消费而注册失败时需重新签发，详见[注册与恢复](#首次注册与运行)。
+
+### 远程扫描节点
+
+使用服务端实际可达且与证书匹配的 HTTPS 域名及端口；跨主机不能填 `localhost` 或服务端 Compose 内部的 `server`。在节点先运行 `curl --fail --show-error https://服务端域名:端口/login -o /dev/null` 检查连接与证书，再将 `NM__SCANNER__C_SERVER` 和 `NM__SCANNER__C_PORT` 配为该域名和端口，并保持 HTTPS 与证书校验。私有 CA 的容器挂载见[准备运行配置](#准备运行配置)；同机部署也需要容器信任该 CA。配置 Scanner ID、Token 和镜像后，按上述启动与验收命令继续。
+
 ## 准备运行配置
 
-从 `Network-Mapping-Scanner/` 运行：
+从 `cyberspace-mapping-scanner/` 运行：
 
 ```sh
 mkdir -p docker/runtime
@@ -53,9 +112,9 @@ NM__SCANNER__SERVER_SCHEME=http
 CLI 在启动或健康检查时显示 `deployment`、`config_source` 和 `transport`。镜像声明 `NM_DEPLOYMENT=docker`，扫描端通过心跳让服务端管理员看到相同信息。
 
 ```sh
-docker compose exec scanner scanner-rs --config-source env \
-  --database /var/lib/network-mapping-scanner/scanner-state.sqlite3 \
-  --log-directory /var/log/network-mapping-scanner --health-check
+docker compose --env-file docker/.env -f docker/compose.example.yml exec scanner cyberspace-mapping-scanner --config-source env \
+  --database /var/lib/cyberspace-mapping-scanner/scanner-state.sqlite3 \
+  --log-directory /var/log/cyberspace-mapping-scanner --health-check
 ```
 
 ## 权限、网络与状态
@@ -140,6 +199,8 @@ SQLite 上传恢复和审核模板联调。没有周期执行 --health-check：�
 
 ## 升级与恢复
 
+新版镜像将容器内程序工作目录、状态及日志目录改为 `/opt/cyberspace-mapping-scanner`、`/var/lib/cyberspace-mapping-scanner` 和 `/var/log/cyberspace-mapping-scanner`，旧路径保留为兼容符号链接。使用新版 Compose 时项目名和命名卷名不变，原状态卷直接挂载到新路径，不需要重新注册。升级前先停止节点并备份整个状态卷；自定义挂载、CLI 参数及 TOML 中的容器路径应同步改为新路径，不要将挂载直接指向旧符号链接。回滚旧镜像时恢复其对应的旧版 Compose 与路径。
+
 1. 记录当前镜像 digest、引擎/模板版本和配置，核对目标版本的协议及 schema 兼容性。先验收服务端，再选择一个节点试升级；暂停新任务分配并等待上传完成。
 2. 在 `.env` 中修改 `SCANNER_IMAGE` 为固定版本/digest，保持服务端地址、项目名和卷不变，先校验、拉取并停止节点：
 
@@ -183,10 +244,10 @@ Compose 项目名默认为 `network-mapping-scanner`。同一 Docker 主机部�
 
 ```sh
 docker buildx build --build-arg REVISION="$(git rev-parse HEAD)" \
-  --tag network-mapping-scanner:local --load .
+  --tag cyberspace-mapping-scanner:local --load .
 ```
 
-把 `.env` 中 `SCANNER_IMAGE` 设置为 `network-mapping-scanner:local`，使用前述配置与启动步骤；本地镜像无需执行远端 `pull`。此构建不会发布镜像，工具和模板来源仍以 Dockerfile 固定提交为准。
+把 `.env` 中 `SCANNER_IMAGE` 设置为 `cyberspace-mapping-scanner:local`，使用前述配置与启动步骤；本地镜像无需执行远端 `pull`。此构建不会发布镜像，工具和模板来源仍以 Dockerfile 固定提交为准。
 
 ## GitHub 自动构建与发布
 
@@ -241,8 +302,8 @@ tag 必须与 Cargo.toml/Cargo.lock 版本一致，且提交已包含于远端 `
 
 | 标签 | 运行架构 |
 | --- | --- |
-| `ghcr.io/wshijiang/network-mapping-scanner-amd64:latest` | 仅 Linux AMD64，保留该架构的构建证明 |
-| `ghcr.io/wshijiang/network-mapping-scanner-arm64:latest` | 仅 Linux ARM64，保留该架构的构建证明 |
+| `ghcr.io/wshijiang/cyberspace-mapping-scanner-amd64:latest` | 仅 Linux AMD64，保留该架构的构建证明 |
+| `ghcr.io/wshijiang/cyberspace-mapping-scanner-arm64:latest` | 仅 Linux ARM64，保留该架构的构建证明 |
 
 `docker/latest.py` 先读回正式版本，核对组件、Git tag 对应提交、两种架构的配置和各自证明的关联。
 按数值比较稳定版本，旧版本不能覆盖更新的 latest；预发布版本不移动 latest。

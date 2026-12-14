@@ -1,16 +1,16 @@
 # UDP 服务识别与独立探测内核
 
-[文档中心](README.md) · [服务探测分批计划](https://github.com/wshijiang/network-mapping/blob/main/docs/SERVICE_DETECTION_ROADMAP.md)
+[文档中心](README.md) · [服务探测分批计划](https://docs.abdc.world/s/SERVICE_DETECTION_ROADMAP/)
 
 ## 当前任务与库 API
 
-plan v2 的 `udp_inventory` 支持下列默认协议，以及可单独选择的 NTP 和 STUN。DNS、NTP 和 STUN 复用独立库 `scanner_rs::udp_probe` 的报文校验。
+plan v2 的 `udp_inventory` 支持下列默认协议，以及可单独选择的 NTP 和 STUN。DNS、NTP 和 STUN 复用独立库 `cyberspace_mapping_scanner::udp_probe` 的报文校验。
 
 UDP 任务默认选择 DNS、EtherNet/IP、经典 BACnet/IP（仅 IPv4）、SNMPv3、CoAP、RPCbind v4、SQL Browser、HTTP/3、QUIC、DTLS 和 TFTP，填写常用或自定义 UDP 端口即可。要缩小探测范围，可在控制台调整勾选，或在 API 的 `required_services` 中传入协议列表。已有 `udp_passive` 历史记录仍可查看。
 
 扫描节点在每个 IP 与 UDP 端口上按任务中的协议顺序探测。首次收到有效且匹配的响应后记录该服务，跳过该端点的剩余协议，然后处理下一端点。当前协议未确认时继续尝试下一个适用协议。控制台按列表显示顺序提交已选协议，API 可通过 `required_services` 的顺序指定探测优先级。
 
-先升级服务端，再配套升级扫描节点和 IPC 3 Worker，最后升级控制台。服务端会按任务保存的协议列表和节点的探测预算分配任务。新建默认 UDP 任务需要支持 11 个默认候选的节点。端点投影迁移及 API 示例见[服务协议识别与部署](https://github.com/wshijiang/network-mapping/blob/main/docs/SERVICE_PROTOCOLS.md#udp-主动任务)。
+先升级服务端，再配套升级扫描节点和 IPC 3 Worker，最后升级控制台。服务端会按任务保存的协议列表和节点的探测预算分配任务。新建默认 UDP 任务需要支持 11 个默认候选的节点。端点投影迁移及 API 示例见[服务协议识别与部署](https://docs.abdc.world/s/SERVICE_PROTOCOLS/#udp-主动任务)。
 
 ## 协议范围
 
@@ -52,9 +52,9 @@ TFTP 只接收首轮错误应答。以目标 IP、独立客户端源端口及探
 
 ## 当前任务与后续范围
 
-DNS TCP/UDP、DoH、DoT、VNC 及工业协议的实际范围见[完整支持矩阵](https://github.com/wshijiang/network-mapping/blob/main/docs/SERVICE_PROTOCOLS.md)。UDP 任务继续使用 plan v2 和含传输协议的端点标识。
+DNS TCP/UDP、DoH、DoT、VNC 及工业协议的实际范围见[完整支持矩阵](https://docs.abdc.world/s/SERVICE_PROTOCOLS/)。UDP 任务继续使用 plan v2 和含传输协议的端点标识。
 
-[DNS 扩展计划](https://github.com/wshijiang/network-mapping/blob/main/docs/DNS_DOH_DOT_VNC_PLAN.md)与[工业协议计划](https://github.com/wshijiang/network-mapping/blob/main/docs/INDUSTRIAL_SERVICE_DETECTION_PLAN.md)保留分批设计历史，当前能力以支持矩阵和任务文档为准。
+[DNS 扩展计划](https://docs.abdc.world/s/DNS_DOH_DOT_VNC_PLAN/)与[工业协议计划](https://docs.abdc.world/s/INDUSTRIAL_SERVICE_DETECTION_PLAN/)保留分批设计历史，当前能力以支持矩阵和任务文档为准。
 
 SNMPv3 目前仅确认 USM 发现响应。CoAP 目前仅识别在 ACK 中携带响应的明文单播端点。QUIC 识别限于证书已验证的 `h3` 或 `doq` 握手。NBNS、Memcached UDP、SIP 与 mDNS/SSDP 发现暂未提供。
 

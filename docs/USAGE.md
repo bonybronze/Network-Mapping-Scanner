@@ -59,7 +59,7 @@ UDP 使用 plan v2 的 `udp_inventory`，无需 masscan 命中。无有效响应
 
 节点声明协议能力及 `max_service_probes`；所选协议数不得超过节点预算。原生引擎共用累计期限、取消、限速及 ACK 检查点；计划版本 4 的 UDP 任务支持常规单播 IP、CIDR 和端口范围。节点逐个生成候选端点，累计运行期限和限速同样适用。使用独立 worker 时，worker 也需要支持 UDP 范围。
 
-完整支持矩阵、任务示例、参数边界和配套服务端投影迁移见[服务协议识别与部署](https://github.com/wshijiang/network-mapping/blob/main/docs/SERVICE_PROTOCOLS.md)。Worker 必须配套 [IPC 3 模块包](MODULE_UPDATES.md)。
+完整支持矩阵、任务示例、参数边界和配套服务端投影迁移见[服务协议识别与部署](https://docs.abdc.world/s/SERVICE_PROTOCOLS/)。Worker 必须配套 [IPC 3 模块包](MODULE_UPDATES.md)。
 
 ### LDAP/LDAPS 与 AMQP/AMQPS
 
@@ -71,7 +71,7 @@ LDAP 仅尝试匿名 Root DSE 查询并记录关联的结果码。AMQP 支持 0-
 
 TCP 自动识别在 `1433` 和 `111` 优先尝试 TDS 和 RPCbind。默认 adaptive 模式也会在非标准端口进行预算内回退。若只需确认其中一个协议，可在「指定 TCP 协议」中选择，或通过 API 分别使用 `mssql`、`rpcbind`。TDS 只处理明文 PRELOGIN 协商并记录加密模式，在登录或建立 TLS 之前停止。RPCbind v4 以匹配的 NULL 应答确认，TCP 模式校验分片及记录边界。
 
-Elasticsearch REST 由 HTTP 技术栈规则识别。节点间 Transport 使用独立二进制协议，端口号和通用 TLS 证据不足以确认该协议。[REST 识别说明](https://github.com/wshijiang/network-mapping/blob/main/docs/WEB_DETECTION.md#elasticsearch-与-opensearch-rest)
+Elasticsearch REST 由 HTTP 技术栈规则识别。节点间 Transport 使用独立二进制协议，端口号和通用 TLS 证据不足以确认该协议。[REST 识别说明](https://docs.abdc.world/s/WEB_DETECTION/#elasticsearch-与-opensearch-rest)
 
 ### Elasticsearch 兼容 Transport
 
@@ -134,7 +134,7 @@ ZGRAB2_TEST_BINARY=/absolute/path/to/zgrab2 cargo test --locked --lib real_zgrab
 保留 SSH 标识、HTTP Server 头和明确的系统字段，并标记 `evidence[].truncated`。
 HTTP 仅裁剪正文而保留其余握手时，同样标记为截断。
 截断记录不能代替完整证据；历史字段缺失时需重新执行服务识别。
-查看结果、置信度及边界见服务端[操作系统识别说明](https://github.com/wshijiang/network-mapping/blob/main/docs/OS_DETECTION.md)。
+查看结果、置信度及边界见服务端[操作系统识别说明](https://docs.abdc.world/s/OS_DETECTION/)。
 
 ## 漏洞扫描
 
@@ -278,17 +278,17 @@ probe_timeout_seconds = 5
 
 普通 Web 技术栈由服务端依据已上传的 HTTP 响应异步识别。需要开启服务识别，已有响应可用于规则回填。
 网页内容富化上传的 `web_assets` 为 favicon、JS 和落地页等网页资产提供证据。
-[技术栈识别与查询](https://github.com/wshijiang/network-mapping/blob/main/docs/WEB_DETECTION.md)
+[技术栈识别与查询](https://docs.abdc.world/s/WEB_DETECTION/)
 
 扫描器继续上传 `http`、`https`、`tls`、`ssh` 等既有 `service` 协议结果及其原始观察。扫描器为同一端点的已执行探测保留有预算的补充观察。配套服务端规则 v8 将 C2 部署候选和 XMRig 服务声明写入 `products[]`，通过 `product_identification` 返回判定状态。Web 技术栈和旧 C2 指纹继续由服务端处理。
 
-扫描器负责采集和上传，产品匹配由服务端完成。服务端规则支持 XMRig 软件声明、Cobalt Strike、AsyncRAT / DcRAT、Sliver 和 QakBot 证书候选，以及 Mythic Web UI 和 Empire / Starkiller 管理页候选。管理页规则复用已保存的 HTTP/HTTPS 正文和符合规则条件的 `web_assets` 同源落地页。[服务端产品表](https://github.com/wshijiang/network-mapping/blob/main/docs/SERVICE_PROTOCOLS.md#当前支持与判断范围)
+扫描器负责采集和上传，产品匹配由服务端完成。服务端规则支持 XMRig 软件声明、Cobalt Strike、AsyncRAT / DcRAT、Sliver 和 QakBot 证书候选，以及 Mythic Web UI 和 Empire / Starkiller 管理页候选。管理页规则复用已保存的 HTTP/HTTPS 正文和符合规则条件的 `web_assets` 同源落地页。[服务端产品表](https://docs.abdc.world/s/SERVICE_PROTOCOLS/#当前支持与判断范围)
 
 扫描器在选中服务握手之后，按 TLS、HTTP、HTTPS 顺序尽量保留每个模块的一份成功补充观察。补充证据总量最多两倍 `service_detection.max_result_bytes`，仍受既有 64 MiB 结果块限制；超预算省略的补充观察通过 `data.product_evidence_truncated=true` 标记。已自包含 TLS 日志的应用握手不重复保存独立 TLS 观察。失败 TLS 中可用的公开证书沿用原有保留策略。原协议名、置信度、探测计划、取消恢复及网页内容富化开关保持原义。
 
-控制台「服务」列并列显示协议、C2 候选及 XMRig 软件声明。证书和管理页规则产生端口级「疑似」结果。普通 Web 组件仍显示在「技术栈」列，SSH 软件声明保留在握手证据中。C2 规则可直接使用旧扫描器已保存的字段。XMRig 额外采集按下节独立启用。额外的 JARM 连接由独立配置控制。[产品查询与存量回填](https://github.com/wshijiang/network-mapping/blob/main/docs/SERVICE_PROTOCOLS.md#服务产品识别)
+控制台「服务」列并列显示协议、C2 候选及 XMRig 软件声明。证书和管理页规则产生端口级「疑似」结果。普通 Web 组件仍显示在「技术栈」列，SSH 软件声明保留在握手证据中。C2 规则可直接使用旧扫描器已保存的字段。XMRig 额外采集按下节独立启用。额外的 JARM 连接由独立配置控制。[产品查询与存量回填](https://docs.abdc.world/s/SERVICE_PROTOCOLS/#服务产品识别)
 
-规则 v6 起，可在服务端配置外部 JSON 规则包。基于已有观察字段添加规则时，扫描器继续按同一格式上传证据。[服务端规则包](https://github.com/wshijiang/network-mapping/blob/main/docs/SERVICE_PRODUCT_RULES.md)
+规则 v6 起，可在服务端配置外部 JSON 规则包。基于已有观察字段添加规则时，扫描器继续按同一格式上传证据。[服务端规则包](https://docs.abdc.world/s/SERVICE_PRODUCT_RULES/)
 
 ### XMRig 摘要采集
 
@@ -308,7 +308,7 @@ xmrig_summary = true
 
 Sliver 与 QakBot 候选从服务端产品规则 v2 起支持（当前规则修订见配套服务端文档），复用本节描述的 TLS/HTTPS 公开证书，不需要增加节点参数、端口选择或请求。Sliver 的首批范围是默认 Multiplayer 多人管理端证书，不等于通用 mTLS 或植入体监听器识别。握手后续失败时，可用的叶证书字段沿用原有保留链路，协议选择仍可保持未知，不能把证书候选当作成功应用握手。
 
-QakBot 基于公开研究中的历史证书主体/颁发者组合，结果为需复核的历史启发式候选。字段缺失、被裁剪、出现在证书链或 HTTPS 跳转目的站时不能据此归属源端口；不发送家族专属通信，也不依据端口号或空响应猜测家族。旧扫描器只要保存了所需字段即可使用新版服务端规则；已有数据进入产品搜索的方法见[服务端使用说明](https://github.com/wshijiang/network-mapping/blob/main/docs/SERVICE_PROTOCOLS.md#sliver-与-qakbot-的候选边界)。
+QakBot 基于公开研究中的历史证书主体/颁发者组合，结果为需复核的历史启发式候选。字段缺失、被裁剪、出现在证书链或 HTTPS 跳转目的站时不能据此归属源端口；不发送家族专属通信，也不依据端口号或空响应猜测家族。旧扫描器只要保存了所需字段即可使用新版服务端规则；已有数据进入产品搜索的方法见[服务端使用说明](https://docs.abdc.world/s/SERVICE_PROTOCOLS/#sliver-与-qakbot-的候选边界)。
 
 
 ## 检测方式与 JARM 主动采集
@@ -316,7 +316,7 @@ QakBot 基于公开研究中的历史证书主体/颁发者组合，结果为需
 | 检测方式 | 是否主动探测 | 基本原理 | 当前用途 |
 | --- | --- | --- | --- |
 | JARM | 是，默认额外最多 10 次 TCP 连接与 ClientHello 探测 | 对 10 组不同 ClientHello 的服务端密码套件、TLS 版本、ALPN 与扩展响应生成 62 个十六进制字符的指纹 | 保存 TLS 配置指纹；当前没有以 JARM 单独归属 C2 家族的规则 |
-| TLS Certificate | 证书采集是；分析复用已有观察，无额外连接 | 分析叶证书主题、颁发者、有效期、公钥等元数据 | Cobalt Strike、AsyncRAT / DcRAT、Sliver、QakBot 候选，适用[服务端规则边界](https://github.com/wshijiang/network-mapping/blob/main/docs/SERVICE_PROTOCOLS.md#sliver-与-qakbot-的候选边界) |
+| TLS Certificate | 证书采集是；分析复用已有观察，无额外连接 | 分析叶证书主题、颁发者、有效期、公钥等元数据 | Cobalt Strike、AsyncRAT / DcRAT、Sliver、QakBot 候选，适用[服务端规则边界](https://docs.abdc.world/s/SERVICE_PROTOCOLS/#sliver-与-qakbot-的候选边界) |
 | HTTP Fingerprint | HTTP 采集是；产品规则复用已有响应 | 分析 HTTP 状态、响应头和内容特征 | nginx / Apache 的 Server 声明，以及 Mythic / Empire 管理页候选 |
 | Protocol Fingerprint | 通常是；已有工业被动接收方式除外，识别复用已有握手 | 根据应用层握手和协议响应识别服务 | 既有协议识别及 OpenSSH 软件声明；不表示已实现各 C2 的私有协议规则 |
 
@@ -344,7 +344,7 @@ API 字段位置如下：
 - `product_identification.jarm`：没有可展示记录时为 `null`，可能是未启用、没有符合条件的端点、取消/预算不足导致记录未保留，或记录未通过格式校验；不能仅凭 `null` 判断从未尝试过连接。存在记录时包含 `status`（`success` / `partial` / `no_response`）、`fingerprint`（不完整或全部拒绝为 `null`）、`expected_probes`、`attempted_probes`、`completed_probes`、`sni`、`field_path`。`attempted_probes` 是已尝试槽数，`completed_probes` 是可判定槽数，包括 ServerHello、明确 TLS 拒绝及未收到任何字节时的正常关闭，不等同于成功 ServerHello 数或完成 TLS 会话数。
 - `products[].evidence[].detection_method` 标明产品规则使用的方式。新字段缺省兼容旧数据，不把历史观察标成已完成 JARM。
 
-配套服务端可按 `jarm` 精确检索有效指纹，并在端口详情显示公共参考样本。历史观察已有有效指纹时，可重建投影将其加入搜索。[搜索语法](https://github.com/wshijiang/network-mapping/blob/main/docs/SEARCH_SYNTAX.md#jarm-指纹)
+配套服务端可按 `jarm` 精确检索有效指纹，并在端口详情显示公共参考样本。历史观察已有有效指纹时，可重建投影将其加入搜索。[搜索语法](https://docs.abdc.world/s/SEARCH_SYNTAX/#jarm-指纹)
 
 实现使用固定版本 [netfp 0.2.1](https://docs.rs/netfp/0.2.1/netfp/) 的纯编解码与哈希组件，网络、速率及预算由扫描器控制。算法说明见 [Salesforce JARM](https://github.com/salesforce/jarm)。回归仅使用本地合成 TLS 响应，未探测外部 C2，也不代表已完成各类真实部署验证。
 
@@ -357,9 +357,9 @@ Web 入口为「扫描器 → 配置 → JARM 主动采集」，可修改 `enabl
 
 ```bash
 # 使用实际扫描器 UUID 替换 <ID>；可在命令前指定 --config /path/to/config.toml。
-network_mapping_server scanner-config show <ID>
-network_mapping_server scanner-config set-jarm <ID> --enabled true --concurrency 4 --probe-timeout-seconds 3 --max-stage-seconds 60 --change-reason "授权资产盘点"
-network_mapping_server scanner-config set-jarm <ID> --enabled false --change-reason "暂停额外 TLS 握手"
+cyberspace-mapping-server scanner-config show <ID>
+cyberspace-mapping-server scanner-config set-jarm <ID> --enabled true --concurrency 4 --probe-timeout-seconds 3 --max-stage-seconds 60 --change-reason "授权资产盘点"
+cyberspace-mapping-server scanner-config set-jarm <ID> --enabled false --change-reason "暂停额外 TLS 握手"
 ```
 
 `set-jarm` 仅修改给出的字段，保留其他 JARM 参数和网页抓取、端口扫描等配置；不传任何修改字段会报错。参数范围与 Web 相同，`--enabled` 必须显式传 `true` 或 `false`，变更原因最多 500 个字符。每次成功更新都在同一事务中写入新修订、历史与审计；如果 Web 或另一个 CLI 已先修改配置，则报修订冲突并退出，不覆盖并发更新。`show` 可核对当前文档和修订；现有 `set-web-content` 命令继续可用。

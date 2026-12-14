@@ -6,7 +6,7 @@ import urllib.request
 
 
 def github(path):
-    headers = {'Accept': 'application/vnd.github+json', 'User-Agent': 'network-mapping-scanner-build'}
+    headers = {'Accept': 'application/vnd.github+json', 'User-Agent': 'cyberspace-mapping-scanner-build'}
     if os.environ.get('GITHUB_TOKEN'):
         headers['Authorization'] = 'Bearer ' + os.environ['GITHUB_TOKEN']
     request = urllib.request.Request('https://api.github.com/repos/projectdiscovery/nuclei-templates/' + path,

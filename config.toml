@@ -71,7 +71,7 @@ max_favicon_bytes = 65536
 max_js_files = 10
 max_js_bytes = 524288
 max_body_bytes = 262144
-# user_agent = "Mozilla/5.0 (compatible; NetworkMappingScanner/1.0)"
+# user_agent = "Mozilla/5.0 (compatible; CyberspaceMappingScanner/1.0)"
 
 [dns]
 # 默认使用系统递归解析器，任务也可指定 UDP/TCP DNS 服务器。设为 false 可禁用 DNS 任务。

@@ -16,8 +16,8 @@ services:
     stop_signal: SIGINT
     stop_grace_period: 90s
     volumes:
-      - scanner-data:/var/lib/network-mapping-scanner
-      - scanner-logs:/var/log/network-mapping-scanner
+      - scanner-data:/var/lib/cyberspace-mapping-scanner
+      - scanner-logs:/var/log/cyberspace-mapping-scanner
       # Optional private CA bundle; keep NM__SCANNER__VERIFY_TLS=true.
       # - ./runtime/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
       # Official templates ship in the image. Their writable copy and optional

@@ -5,7 +5,7 @@
 ## 日志目录和启动
 
 ```sh
-scanner-rs --config /etc/network-mapping-scanner/config.toml \
+cyberspace-mapping-scanner --config /etc/network-mapping-scanner/config.toml \
   --log-directory /var/log/network-mapping-scanner \
   --database /var/lib/network-mapping-scanner/scanner-state.sqlite3
 ```

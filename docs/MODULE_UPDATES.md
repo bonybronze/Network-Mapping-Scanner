@@ -22,7 +22,7 @@ DNS、加密 DNS、工业主动服务识别将任务参数传递给 Worker，本
 cargo build --locked --release --bins
 ```
 
-会生成 `scanner-rs`、`scanner-worker` 和用于离线制品制作的 `scanner-package`。发布压缩包包含这三个程序。
+会生成 `cyberspace-mapping-scanner`、`scanner-worker` 和用于离线制品制作的 `scanner-package`。发布压缩包包含这三个程序。
 
 首次启用前排空旧任务与检查点。在原配置增加：
 
@@ -114,10 +114,10 @@ revision 必须大于节点当前 revision；初始环境为 1。手动回滚也
 Agent 运行时：
 
 ```sh
-scanner-rs --config /etc/network-mapping-scanner/config.toml module apply --bundle /srv/service-release
-scanner-rs --config /etc/network-mapping-scanner/config.toml module status
-scanner-rs --config /etc/network-mapping-scanner/config.toml module rollback --generation 1
-scanner-rs --config /etc/network-mapping-scanner/config.toml module gc
+cyberspace-mapping-scanner --config /etc/network-mapping-scanner/config.toml module apply --bundle /srv/service-release
+cyberspace-mapping-scanner --config /etc/network-mapping-scanner/config.toml module status
+cyberspace-mapping-scanner --config /etc/network-mapping-scanner/config.toml module rollback --generation 1
+cyberspace-mapping-scanner --config /etc/network-mapping-scanner/config.toml module gc
 ```
 
 写操作返回 request_id，表示已进入本地管理 inbox。**排队成功不等于激活成功**。后台 Agent 验签、复制、预检并处理命令，在 `modules/requests/<request_id>.result` 写入 success/error 和当前环境。Agent 不在线时命令保持排队，下次启动后处理。`status` 在线读取状态文件；文件可能反映最近一次更新周期，离线时可读取持久化当前环境。
@@ -180,7 +180,7 @@ cargo build --locked --release --bins
 Worker 请求缺少 Masscan 配置时仍使用默认值；使用非默认参数时应部署本次
 更新后的 Worker。
 
-Docker 构建上下文包含真实进程集成测试，并构建和安装 `scanner-rs`、
+Docker 构建上下文包含真实进程集成测试，并构建和安装 `cyberspace-mapping-scanner`、
 `scanner-worker`、`scanner-package` 三个程序。Worker 位于 Agent 同目录，
 可由默认的相邻程序查找逻辑定位。
 

@@ -20,7 +20,7 @@ use std::sync::{Arc, LazyLock};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::time::{Duration, Instant};
 
-const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (compatible; NetworkMappingScanner/1.0)";
+const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (compatible; CyberspaceMappingScanner/1.0)";
 const MAX_FAVICON_CANDIDATES: usize = 8;
 const MAX_URL_CHARS: usize = 2048;
 
@@ -293,7 +293,7 @@ fn strip_nul(value: &str) -> String {
 }
 
 fn md5_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Md5::digest(bytes))
+    hex::encode(Md5::digest(bytes))
 }
 
 fn build_client(
