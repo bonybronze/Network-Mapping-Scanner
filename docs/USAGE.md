@@ -365,3 +365,15 @@ cyberspace-mapping-server scanner-config set-jarm <ID> --enabled false --change-
 `set-jarm` 仅修改给出的字段，保留其他 JARM 参数和网页抓取、端口扫描等配置；不传任何修改字段会报错。参数范围与 Web 相同，`--enabled` 必须显式传 `true` 或 `false`，变更原因最多 500 个字符。每次成功更新都在同一事务中写入新修订、历史与审计；如果 Web 或另一个 CLI 已先修改配置，则报修订冲突并退出，不覆盖并发更新。`show` 可核对当前文档和修订；现有 `set-web-content` 命令继续可用。
 
 两种入口均只能管理服务端运行配置，不能越过扫描节点本地 `service_detection.enabled` / `service_detection.jarm.enabled` 授权。旧 worker 需同步升级后才能实际采集 JARM。
+
+## 不安全目标过滤
+
+领取或恢复任务后、启动扫描引擎前，扫描器过滤 IP/CIDR 中的 `0.0.0.0/8`、IPv4 回环、
+IPv4 链路本地、组播/保留地址，以及 IPv6 未指定/回环、IPv4 映射、链路本地和组播地址。
+CIDR 与这些范围重叠时整体跳过，不展开主机列表或拆分成更大的扫描任务。
+私有单播网段保留原有显式授权流程；DNS 任务仍使用独立的域名与解析器校验。
+
+每个跳过项记录 `UnsafeScanTargetSkipped`（任务 ID、目标、原因），并记录汇总事件
+`UnsafeScanTargetsFiltered`（跳过数、剩余数）。混有安全地址时继续处理剩余地址；全部被过滤时
+不启动引擎，以不可重试的任务失败回执结束，继续心跳和后续领取。
+服务端也应升级到包含生成前过滤的版本，避免旧调度器周期性生成新的不安全任务。

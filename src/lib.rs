@@ -2001,7 +2001,7 @@ async fn scan_loop(
             }
         };
 
-        let assigned_task = if let Some(task) = recovered_task {
+        let mut assigned_task = if let Some(task) = recovered_task {
             task
         } else {
             tracing::debug!(event = "NewTaskRequested", "requesting a new scan task");
@@ -2091,6 +2091,13 @@ async fn scan_loop(
         active_task
             .set(assigned_task.task_id, assigned_task.lease_ttl_ms)
             .await;
+        let skipped = assigned_task.filter_unsafe_targets();
+        if skipped > 0 {
+            tracing::warn!(event="UnsafeScanTargetsFiltered", task_id=%assigned_task.task_id,
+                skipped_targets=skipped, remaining_targets=assigned_task.task_target.len(),
+                outcome=if assigned_task.task_target.is_empty() {"task_skipped"} else {"safe_targets_retained"},
+                "unsafe targets removed before starting scan engines");
+        }
         if let Err(message) = assigned_task.validate_targets() {
             tracing::error!(
                 event = "UnsafeScanTargetRejected",

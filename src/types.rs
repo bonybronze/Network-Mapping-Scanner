@@ -1,5 +1,6 @@
+use ipnet::IpNet;
 use std::collections::HashSet;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -210,12 +211,89 @@ impl DnsResolver {
     }
 }
 
+// Keep the automatic-address floor aligned with the server. Private unicast
+// ranges remain available for explicitly authorized internal scans.
+const UNSAFE_NETWORKS: [(IpNet, &str); 8] = [
+    (
+        IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)), 8),
+        "non_routable_zero_network",
+    ),
+    (
+        IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 0)), 8),
+        "loopback",
+    ),
+    (
+        IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(169, 254, 0, 0)), 16),
+        "link_local",
+    ),
+    (
+        IpNet::new_assert(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 0)), 3),
+        "multicast_or_reserved",
+    ),
+    (
+        IpNet::new_assert(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 127),
+        "unspecified_or_loopback",
+    ),
+    (
+        IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0)), 96),
+        "ipv4_mapped_ipv6",
+    ),
+    (
+        IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0)), 10),
+        "link_local",
+    ),
+    (
+        IpNet::new_assert(IpAddr::V6(Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0)), 8),
+        "multicast",
+    ),
+];
+
+fn unsafe_target_reason(target: &str) -> Option<&'static str> {
+    let target = target.trim();
+    let Ok(network) = target
+        .parse::<IpNet>()
+        .or_else(|_| target.parse::<IpAddr>().map(IpNet::from))
+    else {
+        return Some("invalid_ip_target");
+    };
+    UNSAFE_NETWORKS.iter().find_map(|(blocked, reason)| {
+        (blocked.contains(&network.network()) || network.contains(&blocked.network()))
+            .then_some(*reason)
+    })
+}
+
 impl AssignedTask {
+    /// Remove entire unsafe CIDRs in place, without enumerating their hosts.
+    /// DNS tasks keep their domain grammar and never enter this IP filter.
+    pub(crate) fn filter_unsafe_targets(&mut self) -> usize {
+        if self.scan_plan.as_ref().is_some_and(|plan| {
+            matches!(
+                plan.profile.as_str(),
+                "dns_records" | "dns_ports" | "dns_full" | "dns_enum"
+            )
+        }) {
+            return 0;
+        }
+        let before = self.task_target.len();
+        self.task_target.retain(|target| {
+            let Some(reason) = unsafe_target_reason(target) else {
+                return true;
+            };
+            tracing::warn!(event="UnsafeScanTargetSkipped", operation="filter_scan_targets",
+                error_kind="validation", error_code="unsafe_scan_target", retryable=false,
+                outcome="target_skipped", task_id=%self.task_id,
+                target=%target.chars().take(128).collect::<String>(), reason,
+                "skipping unsafe scan target");
+            false
+        });
+        before - self.task_target.len()
+    }
+
     pub(crate) fn validate_targets(&self) -> Result<(), String> {
         if self.scan_plan.as_ref().is_some_and(|plan| {
             matches!(
                 plan.profile.as_str(),
-                "dns_records" | "dns_ports" | "dns_full"
+                "dns_records" | "dns_ports" | "dns_full" | "dns_enum"
             )
         }) {
             if self.task_target.is_empty()
@@ -238,18 +316,12 @@ impl AssignedTask {
             }
             return Ok(());
         }
+        if self.task_target.is_empty() {
+            return Err("task has no safe IP targets after filtering".into());
+        }
         for target in &self.task_target {
-            let address = target
-                .split_once('/')
-                .map_or(target.as_str(), |(address, _)| address)
-                .trim();
-            if address
-                .parse::<Ipv4Addr>()
-                .is_ok_and(|address| address.octets()[0] == 0)
-            {
-                return Err(format!(
-                    "task target {target} belongs to the non-routable 0.0.0.0/8 network"
-                ));
+            if let Some(reason) = unsafe_target_reason(target) {
+                return Err(format!("task target {target} is unsafe: {reason}"));
             }
         }
         Ok(())
@@ -1047,6 +1119,43 @@ mod tests {
         assert!(task.validate_targets().is_err());
         task.task_target = vec!["1.0.0.0/24".into()];
         assert!(task.validate_targets().is_ok());
+    }
+
+    #[test]
+    fn unsafe_targets_are_skipped_without_losing_safe_siblings_or_expanding_ranges() {
+        let mut task: AssignedTask = serde_json::from_value(serde_json::json!({
+            "task_id": Uuid::now_v7(), "task_port":"80", "task_target":[
+                "0.0.0.0/32", "192.0.2.1/32", "0.0.0.1", "127.0.0.1/32",
+                "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255", "10.0.0.0/8",
+                "::", "::1", "::ffff:192.0.2.1", "fe80::/10", "ff02::1",
+                "2001:db8::/32", "fc00::/7", "0.0.0.0/0", "126.0.0.0/7", "::/0", "malformed"
+            ]
+        }))
+        .unwrap();
+        assert_eq!(task.filter_unsafe_targets(), 15);
+        assert_eq!(
+            task.task_target,
+            ["192.0.2.1/32", "10.0.0.0/8", "2001:db8::/32", "fc00::/7"].map(String::from)
+        );
+        assert!(task.validate_targets().is_ok());
+        assert_eq!(task.filter_unsafe_targets(), 0);
+        task.task_target = vec!["0.0.0.1/32".into()];
+        assert_eq!(task.filter_unsafe_targets(), 1);
+        assert!(task.task_target.is_empty() && task.validate_targets().is_err());
+    }
+
+    #[test]
+    fn ip_filter_keeps_dns_tasks_on_the_domain_validation_path() {
+        for profile in ["dns_records", "dns_ports", "dns_full", "dns_enum"] {
+            let mut task: AssignedTask = serde_json::from_value(serde_json::json!({
+                "task_id":Uuid::now_v7(),"task_target":["example.com"],"task_port":"53",
+                "scan_plan":{"version":1,"profile":profile,"stages":[]}
+            }))
+            .unwrap();
+            assert_eq!(task.filter_unsafe_targets(), 0);
+            assert_eq!(task.task_target, vec!["example.com"]);
+            assert!(task.validate_targets().is_ok());
+        }
     }
 
     #[test]
