@@ -6,8 +6,8 @@ use crate::{
     error::ScannerError,
     file_lock::ExclusiveFileLock,
     runtime_config::RuntimeSnapshot,
-    scan::plan::ScanStageKind,
-    types::{AppConfig, AssignedTask},
+    scan::{ScanPlan, plan::ScanStageKind},
+    types::{AppConfig, AssignedTask, TargetParams},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,29 @@ pub(crate) struct TaskEnvironment {
     pub(crate) runtime: RuntimeSnapshot,
     pub(crate) task_digest: String,
 }
+
+impl TaskEnvironment {
+    /// Bind progress to execution inputs as well as the original assignment pin.
+    /// Filtering must never resume blocks or observations from a broader scope.
+    pub(crate) fn checkpoint_key(
+        &self,
+        task: &AssignedTask,
+        target: &TargetParams,
+        plan: &ScanPlan,
+    ) -> String {
+        let bytes = serde_json::to_vec(&(
+            task.task_id,
+            target,
+            plan,
+            &self.runtime,
+            &task.dns_resolvers,
+            self,
+        ))
+        .expect("task environment serialization");
+        format!("{}|v2|{}", task.task_id, package::digest(&bytes))
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Registry {
     state: Arc<Mutex<Store>>,
@@ -959,6 +982,130 @@ mod tests {
         changed_task.task_port = "443".into();
         assert!(reopened.bind(&changed_task, runtime).is_err());
     }
+    #[tokio::test]
+    async fn filtered_recovery_preserves_assignment_pin_and_isolates_checkpoints() {
+        use crate::{
+            journal::ScanJournal,
+            scan::{PortObservation, ScanObservation},
+            storage::StateStore,
+        };
+
+        let f = Fixture::new();
+        let registry = Registry::open(f.local.modules.clone(), &f.local, "origin".into())
+            .await
+            .unwrap();
+        let mut assignment = f.task();
+        assignment.task_target.push("0.0.0.1/32".into());
+        let runtime = crate::runtime_config::RuntimeConfiguration::new(&f.local)
+            .snapshot()
+            .await;
+        // Simulate a pre-filter scanner with an unfinished mixed-target task.
+        let original_pin = registry.bind(&assignment, runtime.clone()).unwrap();
+        let plan = ScanPlan::legacy(&original_pin.runtime.service_detection);
+        let mut target = TargetParams {
+            ip: assignment.task_target.join(","),
+            port: assignment.task_port.clone(),
+            rate: original_pin.runtime.rate,
+            address_family: assignment.address_family.clone(),
+        };
+        let old_bytes = serde_json::to_vec(&(
+            assignment.task_id,
+            &target,
+            &plan,
+            &original_pin.runtime,
+            &assignment.dns_resolvers,
+            &original_pin,
+        ))
+        .unwrap();
+        let old_key = format!("{}|v2|{}", assignment.task_id, package::digest(&old_bytes));
+        assert_eq!(
+            original_pin.checkpoint_key(&assignment, &target, &plan),
+            old_key
+        );
+        let path = f.root.join("scan.sqlite3");
+        let store = StateStore::open(path.clone()).unwrap();
+        let mut journal = ScanJournal::open(&store, "origin", old_key.clone()).unwrap();
+        let mut observation = ScanObservation::Port(PortObservation {
+            ip: "0.0.0.1".into(),
+            port: 22,
+            protocol: "tcp".into(),
+            state: "open".into(),
+            source: "test".into(),
+            observed_at: 1,
+        });
+        journal
+            .save(1, 0, 500, Some(&[observation.clone()]))
+            .unwrap();
+        drop(journal);
+        drop(store);
+        registry.apply(&f.bundle(2)).await.unwrap();
+        drop(registry);
+
+        let registry = Registry::open(f.local.modules.clone(), &f.local, "origin".into())
+            .await
+            .unwrap();
+        let mut scan_task = assignment.clone();
+        assert_eq!(scan_task.filter_unsafe_targets(), 1);
+        scan_task.validate_targets().unwrap();
+        assert_eq!(scan_task.task_target, ["192.0.2.1"]);
+        // Keep strict identity checks: passing the filtered assignment is wrong.
+        assert!(registry.bind(&scan_task, runtime.clone()).is_err());
+        let mut latest_runtime = runtime.clone();
+        latest_runtime.rate = 1;
+        let pin = registry.bind(&assignment, latest_runtime).unwrap();
+        assert_eq!(pin.task_digest, original_pin.task_digest);
+        assert_eq!(pin.environment.generation, 1);
+        assert_eq!(pin.runtime.rate, runtime.rate);
+        target.ip = scan_task.task_target.join(",");
+        let safe_key = pin.checkpoint_key(&assignment, &target, &plan);
+        assert_ne!(safe_key, old_key);
+        let store = StateStore::open(path.clone()).unwrap();
+        assert_eq!(
+            store
+                .load_checkpoint("origin", &old_key)
+                .unwrap()
+                .unwrap()
+                .observations
+                .len(),
+            1
+        );
+        let mut journal = ScanJournal::open(&store, "origin", safe_key.clone()).unwrap();
+        assert_eq!(
+            (
+                journal.state.stage,
+                journal.state.chunk,
+                journal.state.elapsed_ms
+            ),
+            (0, 0, 0)
+        );
+        assert!(journal.state.observations.is_empty());
+        if let ScanObservation::Port(port) = &mut observation {
+            port.ip = "192.0.2.1".into();
+        }
+        journal.save(1, 0, 25, Some(&[observation])).unwrap();
+        drop(journal);
+        assert!(store.load_checkpoint("origin", &old_key).unwrap().is_none());
+        drop(store);
+        drop(registry);
+
+        // Another restart resumes only the filtered scope, using the same pin.
+        let registry = Registry::open(f.local.modules.clone(), &f.local, "origin".into())
+            .await
+            .unwrap();
+        let pin = registry.bind(&assignment, runtime.clone()).unwrap();
+        assert_eq!(pin.checkpoint_key(&assignment, &target, &plan), safe_key);
+        let store = StateStore::open(path).unwrap();
+        let journal = ScanJournal::open(&store, "origin", safe_key).unwrap();
+        assert_eq!((journal.state.stage, journal.state.elapsed_ms), (1, 25));
+        assert_eq!(journal.state.observations.len(), 1);
+        assert!(
+            matches!(&journal.state.observations[0], ScanObservation::Port(port) if port.ip == "192.0.2.1")
+        );
+        let mut changed_assignment = assignment;
+        changed_assignment.task_target[1] = "0.0.0.2/32".into();
+        assert!(registry.bind(&changed_assignment, runtime).is_err());
+    }
+
     #[tokio::test]
     async fn rejected_signature_and_bad_worker_leave_active_environment_untouched() {
         let f = Fixture::new();

@@ -2091,7 +2091,19 @@ async fn scan_loop(
         active_task
             .set(assigned_task.task_id, assigned_task.lease_ttl_ms)
             .await;
-        if let Err(message) = assigned_task.validate_targets() {
+        // Keep the server's assignment intact for the persisted module pin.
+        // Execution targets may shrink after an upgrade, but task identity must
+        // still match the original assignment. The checkpoint key below includes
+        // the filtered targets, isolating it from any pre-filter scan progress.
+        let mut scan_task = assigned_task.clone();
+        let skipped = scan_task.filter_unsafe_targets();
+        if skipped > 0 {
+            tracing::warn!(event="UnsafeScanTargetsFiltered", task_id=%assigned_task.task_id,
+                skipped_targets=skipped, remaining_targets=scan_task.task_target.len(),
+                outcome=if scan_task.task_target.is_empty() {"task_skipped"} else {"safe_targets_retained"},
+                "unsafe targets removed before starting scan engines");
+        }
+        if let Err(message) = scan_task.validate_targets() {
             tracing::error!(
                 event = "UnsafeScanTargetRejected",
                 operation = "validate_scan_targets",
@@ -2177,7 +2189,7 @@ async fn scan_loop(
             .map_or(latest_runtime, |value| value.runtime.clone());
 
         let target = TargetParams {
-            ip: assigned_task.task_target.join(","),
+            ip: scan_task.task_target.join(","),
             port: assigned_task.task_port.clone(),
             rate: runtime.rate,
             address_family: assigned_task.address_family.clone(),
@@ -2188,20 +2200,7 @@ async fn scan_loop(
             .unwrap_or_else(|| ScanPlan::legacy(&runtime.service_detection));
 
         let mut scan_key = if let Some(environment) = &pinned {
-            let bytes = serde_json::to_vec(&(
-                assigned_task.task_id,
-                &target,
-                &scan_plan,
-                &runtime,
-                &assigned_task.dns_resolvers,
-                environment,
-            ))
-            .expect("task environment serialization");
-            format!(
-                "{}|v2|{}",
-                assigned_task.task_id,
-                modules::package::digest(&bytes)
-            )
+            environment.checkpoint_key(&assigned_task, &target, &scan_plan)
         } else {
             format!(
                 "{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}",
