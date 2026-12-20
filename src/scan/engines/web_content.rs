@@ -11,12 +11,15 @@ use crate::scan::ServiceObservation;
 use crate::types::{ServiceDetectionConfig, WebContentConfig};
 use base64::Engine as _;
 use md5::{Digest, Md5};
+use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
 use regex::Regex;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
+use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::time::{Duration, Instant};
 
@@ -31,6 +34,13 @@ static SCRIPT_TAG: LazyLock<Regex> =
 static ATTR_VALUE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)\b([a-z-]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))"#)
         .expect("attribute regex is valid")
+});
+
+static DEFAULT_CERT_CONNECTOR: LazyLock<Option<SslConnector>> = LazyLock::new(|| {
+    let mut builder = SslConnector::builder(SslMethod::tls_client()).ok()?;
+    // This connection collects an endpoint's certificate as evidence.
+    builder.set_verify(SslVerifyMode::NONE);
+    Some(builder.build())
 });
 
 /// Resolves every hostname to the scanned endpoint address. Redirects to other
@@ -566,6 +576,11 @@ struct SummaryProbe {
     request_ms: u64,
 }
 
+enum EnrichmentProgress {
+    Summary(SummaryProgress),
+    Assets(Value),
+}
+
 enum SummaryProgress {
     Started { at: Instant, host: Option<String> },
     Finished(SummaryProbe),
@@ -658,7 +673,7 @@ async fn fetch_xmrig_summary(
     base: &reqwest::Url,
     deadline: Instant,
     queued_at: Instant,
-    progress: (usize, &mpsc::Sender<(usize, SummaryProgress)>),
+    progress: (usize, &mpsc::Sender<(usize, EnrichmentProgress)>),
 ) -> SummaryProbe {
     let mut result = SummaryProbe::not_attempted();
     result.host = base.domain().map(str::to_owned);
@@ -674,10 +689,10 @@ async fn fetch_xmrig_summary(
         .1
         .send((
             progress.0,
-            SummaryProgress::Started {
+            EnrichmentProgress::Summary(SummaryProgress::Started {
                 at: started,
                 host: result.host.clone(),
-            },
+            }),
         ))
         .await;
     let mut status_code = None;
@@ -771,6 +786,74 @@ async fn enrich_assets(
     (!result.is_empty()).then_some(Value::Object(result))
 }
 
+/// Perform a single TLS handshake WITHOUT SNI to capture the edge default certificate.
+async fn probe_default_tls_cert(
+    addr: SocketAddr,
+    timeout: Duration,
+    sem: &Semaphore,
+    deadline: Instant,
+) -> Option<Value> {
+    let now = Instant::now();
+    let deadline = deadline.min(now + timeout);
+    if deadline <= now {
+        return None;
+    }
+    tokio::time::timeout_at(deadline, async {
+        use sha2::{Digest, Sha256};
+
+        let _permit = sem.acquire().await.ok()?;
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let mut cfg = DEFAULT_CERT_CONNECTOR.as_ref()?.configure().ok()?;
+        cfg.set_use_server_name_indication(false);
+        cfg.set_verify_hostname(false);
+        let ssl = cfg.into_ssl("").ok()?;
+        let stream = TcpStream::connect(addr).await.ok()?;
+        let mut tls = tokio_openssl::SslStream::new(ssl, stream).ok()?;
+        Pin::new(&mut tls).connect().await.ok()?;
+        let cert = tls.ssl().peer_certificate()?;
+        let name_to_str = |name: &openssl::x509::X509NameRef| -> String {
+            name.entries()
+                .filter_map(|e| {
+                    let key = e.object().nid().short_name().ok()?;
+                    let val = String::from_utf8_lossy(e.data().as_slice());
+                    Some(format!("{key}={val}"))
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let subject = name_to_str(cert.subject_name());
+        let issuer = name_to_str(cert.issuer_name());
+        let self_signed = subject == issuer && !subject.is_empty();
+        let mut san = Vec::new();
+        if let Some(names) = cert.subject_alt_names() {
+            for general in names.iter().take(64) {
+                if let Some(dns) = general.dnsname() {
+                    san.push(Value::String(dns.to_owned()));
+                } else if let Some(raw_ip) = general.ipaddress() {
+                    if let Ok(octets) = <[u8; 4]>::try_from(raw_ip) {
+                        san.push(Value::String(std::net::Ipv4Addr::from(octets).to_string()));
+                    } else if let Ok(octets) = <[u8; 16]>::try_from(raw_ip) {
+                        san.push(Value::String(std::net::Ipv6Addr::from(octets).to_string()));
+                    }
+                }
+            }
+        }
+        let der = cert.to_der().ok()?;
+        let sha256 = hex::encode(Sha256::digest(&der));
+        Some(json!({
+            "subject": subject,
+            "issuer": issuer,
+            "san": san,
+            "sha256": sha256,
+            "self_signed": self_signed,
+        }))
+    })
+    .await
+    .ok()?
+}
+
 fn web_assets_item(result: Value) -> Value {
     json!({"module": "web_assets", "status": "success", "result": result})
 }
@@ -808,7 +891,7 @@ fn asset_cost(result: &Value) -> usize {
 }
 
 /// Enrich one service-detection block within the shared request and byte budgets.
-/// Summaries enter the result queue as soon as their own request finishes.
+/// Completed evidence enters the result queue before optional probes finish.
 pub(crate) async fn enrich_block(
     config: &ServiceDetectionConfig,
     services: &mut [ServiceObservation],
@@ -824,7 +907,7 @@ pub(crate) async fn enrich_block(
     let deadline = stage_deadline.min(started + Duration::from_secs(web.max_stage_seconds));
     let concurrency = web.concurrency.max(1);
     let sem = Arc::new(Semaphore::new(concurrency));
-    let (summary_tx, mut summary_rx) = mpsc::channel(concurrency * 2);
+    let (progress_tx, mut progress_rx) = mpsc::channel(concurrency * 2);
     let eligible: Vec<_> = services
         .iter()
         .enumerate()
@@ -840,14 +923,14 @@ pub(crate) async fn enrich_block(
         let body = body.unwrap_or_default().to_owned();
         let sem = Arc::clone(&sem);
         let config = Arc::clone(&config);
-        let summary_tx = summary_tx.clone();
+        let progress_tx = progress_tx.clone();
         set.spawn(async move {
             let (Some(base), Some(ip)) = (base, ip) else {
-                return (index, None);
+                return;
             };
             let web = &config.web_content;
             let Some(client) = build_client(&config, web, SocketAddr::new(ip, 0)) else {
-                return (index, None);
+                return;
             };
             let summary = async {
                 if config.xmrig_summary {
@@ -859,19 +942,43 @@ pub(crate) async fn enrich_block(
                         &base,
                         deadline,
                         started,
-                        (index, &summary_tx),
+                        (index, &progress_tx),
                     )
                     .await;
-                    let _ = summary_tx
-                        .send((index, SummaryProgress::Finished(outcome)))
+                    let _ = progress_tx
+                        .send((
+                            index,
+                            EnrichmentProgress::Summary(SummaryProgress::Finished(outcome)),
+                        ))
                         .await;
                 }
             };
-            let (_, assets) = tokio::join!(
-                summary,
-                enrich_assets(web, &client, &base, &sem, body, status, deadline)
-            );
-            (index, assets)
+            let assets = async {
+                if let Some(result) =
+                    enrich_assets(web, &client, &base, &sem, body, status, deadline).await
+                {
+                    let _ = progress_tx
+                        .send((index, EnrichmentProgress::Assets(result)))
+                        .await;
+                }
+                if web.cdn_probe
+                    && base.scheme() == "https"
+                    && let Some(port) = base.port_or_known_default()
+                    && let Some(cert) = probe_default_tls_cert(
+                        SocketAddr::new(ip, port),
+                        Duration::from_secs(web.fetch_timeout_seconds.clamp(1, 10)),
+                        &sem,
+                        deadline,
+                    )
+                    .await
+                {
+                    let result = json!({"tls_default_cert": cert});
+                    let _ = progress_tx
+                        .send((index, EnrichmentProgress::Assets(result)))
+                        .await;
+                }
+            };
+            tokio::join!(summary, assets);
         });
     };
     let mut waiting = eligible.iter().copied();
@@ -890,8 +997,11 @@ pub(crate) async fn enrich_block(
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let expired = tokio::time::sleep_until(deadline);
     tokio::pin!(expired);
-    let mut keep_assets = |joined| {
-        if let Ok((index, Some(result))) = joined {
+    let mut keep_progress = |index, progress| match progress {
+        EnrichmentProgress::Summary(summary) => {
+            summary_progress.insert(index, summary);
+        }
+        EnrichmentProgress::Assets(result) => {
             let bytes = asset_cost(&result);
             if asset_bytes.saturating_add(bytes) <= byte_budget {
                 assets.push((index, result, bytes));
@@ -902,8 +1012,8 @@ pub(crate) async fn enrich_block(
     let aborted = loop {
         tokio::select! {
             biased;
-            Some((index, progress)) = summary_rx.recv() => {
-                summary_progress.insert(index, progress);
+            Some((index, progress)) = progress_rx.recv() => {
+                keep_progress(index, progress);
             }
             _ = &mut expired => break true,
             _ = ticker.tick() => {
@@ -912,8 +1022,9 @@ pub(crate) async fn enrich_block(
                 }
             }
             joined = set.join_next() => {
-                let Some(joined) = joined else { break false };
-                keep_assets(joined);
+                if joined.is_none() {
+                    break false;
+                }
                 if let Some(index) = waiting.next() {
                     spawn(&mut set, index, &services[index]);
                 }
@@ -921,11 +1032,9 @@ pub(crate) async fn enrich_block(
         }
     };
     set.abort_all();
-    while let Some(joined) = set.join_next().await {
-        keep_assets(joined);
-    }
-    while let Ok((index, progress)) = summary_rx.try_recv() {
-        summary_progress.insert(index, progress);
+    while set.join_next().await.is_some() {}
+    while let Ok((index, progress)) = progress_rx.try_recv() {
+        keep_progress(index, progress);
     }
 
     let mut added = 0usize;
@@ -1000,19 +1109,19 @@ pub(crate) async fn enrich_block(
             *counts.entry(status).or_insert(0usize) += 1;
         }
     }
-    let mut enriched = 0;
+    let mut enriched = BTreeSet::new();
     for (index, result, bytes) in assets {
         if added.saturating_add(bytes) <= byte_budget
             && attach_web_assets(&mut services[index], result)
         {
             added += bytes;
-            enriched += 1;
+            enriched.insert(index);
         }
     }
     tracing::info!(
         event = "WebContentEnrichmentCompleted",
         endpoint_count = services.len(),
-        enriched_count = enriched,
+        enriched_count = enriched.len(),
         added_bytes = added,
         aborted,
         xmrig_outcomes = ?counts,
@@ -1750,5 +1859,193 @@ mod tests {
         server.abort();
         assert_eq!(added, 0);
         assert!(!has_web_assets(&services[0]));
+    }
+
+    fn local_tls_acceptor() -> openssl::ssl::SslAcceptor {
+        use openssl::asn1::Asn1Time;
+        use openssl::bn::BigNum;
+        use openssl::hash::MessageDigest;
+        use openssl::pkey::PKey;
+        use openssl::rsa::Rsa;
+        use openssl::ssl::{SslAcceptor, SslMethod};
+        use openssl::x509::extension::SubjectAlternativeName;
+        use openssl::x509::{X509, X509NameBuilder};
+
+        let rsa = Rsa::generate(2048).unwrap();
+        let pkey = PKey::from_rsa(rsa).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "edge.cdn.test").unwrap();
+        let name = name.build();
+        let mut builder = X509::builder().unwrap();
+        builder.set_version(2).unwrap();
+        let serial = BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap();
+        builder.set_serial_number(&serial).unwrap();
+        builder.set_subject_name(&name).unwrap();
+        builder.set_issuer_name(&name).unwrap();
+        builder.set_pubkey(&pkey).unwrap();
+        builder
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        builder
+            .set_not_after(&Asn1Time::days_from_now(1).unwrap())
+            .unwrap();
+        let san = SubjectAlternativeName::new()
+            .dns("*.cloudflaressl.com")
+            .build(&builder.x509v3_context(None, None))
+            .unwrap();
+        builder.append_extension(san).unwrap();
+        builder.sign(&pkey, MessageDigest::sha256()).unwrap();
+        let cert = builder.build();
+
+        let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        acceptor.set_private_key(&pkey).unwrap();
+        acceptor.set_certificate(&cert).unwrap();
+        acceptor.build()
+    }
+
+    #[tokio::test]
+    async fn probes_default_tls_cert_without_sni() {
+        use openssl::ssl::NameType;
+
+        let acceptor = local_tls_acceptor();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let stream = acceptor.accept(stream).unwrap();
+            assert!(stream.ssl().servername(NameType::HOST_NAME).is_none());
+        });
+
+        let sem = Semaphore::new(2);
+        let got = probe_default_tls_cert(
+            addr,
+            Duration::from_secs(3),
+            &sem,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await
+        .expect("should capture default cert");
+        handle.join().unwrap();
+        assert_eq!(got["self_signed"], json!(true));
+        assert!(got["subject"].as_str().unwrap().contains("edge.cdn.test"));
+        assert_eq!(got["san"], json!(["*.cloudflaressl.com"]));
+        assert_eq!(got["sha256"].as_str().unwrap().len(), 64);
+
+        // Unreachable port returns None without panicking.
+        let closed = probe_default_tls_cert(
+            addr,
+            Duration::from_millis(200),
+            &sem,
+            Instant::now() + Duration::from_secs(1),
+        )
+        .await;
+        assert!(closed.is_none());
+    }
+
+    #[tokio::test]
+    async fn https_favicon_survives_cancellation_during_the_optional_certificate_probe() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let acceptor = local_tls_acceptor();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let server_cancel = Arc::clone(&cancel);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let ssl = openssl::ssl::Ssl::new(acceptor.context()).unwrap();
+            let mut stream = tokio_openssl::SslStream::new(ssl, stream).unwrap();
+            Pin::new(&mut stream).accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            assert!(request.starts_with(b"GET /favicon.ico "));
+            stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: image/x-icon\r\nContent-Length: 6\r\nConnection: close\r\n\r\n\x00\x00\x01\x00\x01\x00",
+            ).await.unwrap();
+            stream.shutdown().await.unwrap();
+            let (mut stalled, _) = listener.accept().await.unwrap();
+            assert_eq!(stalled.read_u8().await.unwrap(), 0x16);
+            server_cancel.store(true, Ordering::Relaxed);
+            let mut rest = Vec::new();
+            stalled.read_to_end(&mut rest).await.unwrap();
+        });
+
+        let mut service = service_with_body("<html>fixture</html>", 200);
+        service.service = Some("https".into());
+        service.ip = addr.ip().to_string();
+        service.port = addr.port();
+        let mut config = config_for();
+        config.web_content.cdn_probe = true;
+        let mut observations = [service];
+        let added = enrich_block(
+            &config,
+            &mut observations,
+            Instant::now() + Duration::from_secs(4),
+            &cancel,
+            64 * 1024,
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(added > 0);
+        let assets = observations[0].data.as_ref().unwrap()["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["module"] == "web_assets")
+            .unwrap();
+        assert!(assets.pointer("/result/favicon").is_some());
+        assert!(assets.pointer("/result/tls_default_cert").is_none());
+    }
+
+    #[tokio::test]
+    async fn stalled_tls_holds_the_only_permit_until_cancelled_and_closes_its_socket() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let semaphore = Arc::new(Semaphore::new(1));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let permit = Arc::clone(&semaphore);
+        let stalled = tokio::spawn(async move {
+            probe_default_tls_cert(addr, Duration::from_secs(5), &permit, deadline).await
+        });
+        let (mut stream, _) = tokio::time::timeout_at(deadline, listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stream.read_u8().await.unwrap(), 0x16);
+
+        let mut waiting = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let permit = Arc::clone(&semaphore);
+            waiting.spawn(async move {
+                probe_default_tls_cert(addr, Duration::from_millis(50), &permit, deadline).await
+            });
+        }
+        while let Some(result) = waiting.join_next().await {
+            assert!(result.unwrap().is_none());
+        }
+        assert_eq!(semaphore.available_permits(), 0);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), listener.accept())
+                .await
+                .is_err()
+        );
+
+        stalled.abort();
+        assert!(stalled.await.unwrap_err().is_cancelled());
+        let mut handshake = Vec::new();
+        tokio::time::timeout(Duration::from_secs(1), stream.read_to_end(&mut handshake))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(semaphore.available_permits(), 1);
     }
 }
