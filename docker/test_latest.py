@@ -165,6 +165,46 @@ class PromotionTests(unittest.TestCase):
         self.promote()
         self.assertEqual(self.copies, [IMAGE + '-arm64:latest'])
 
+    def test_promotion_continues_when_latest_is_temporarily_missing_after_copy(self):
+        destination = self.destinations[IMAGE + '-amd64']
+        read = destination.request
+        missing_reads = iter([None, None])
+
+        def read_with_delay(kind, reference, **options):
+            current = read(kind, reference, **options)
+            if reference == 'latest':
+                return next(missing_reads, current)
+            return current
+
+        with patch.object(destination, 'request', side_effect=read_with_delay), patch('time.sleep') as sleep:
+            self.promote()
+        sleep.assert_called_once_with(1)
+        self.assertEqual(self.copies, [IMAGE + '-amd64:latest', IMAGE + '-arm64:latest'])
+
+    def test_latest_readback_waits_for_previous_manifest_but_rejects_an_unexpected_one(self):
+        target = IMAGE + '-amd64'
+        destination = self.destinations[target]
+        with (
+            patch.object(destination, 'request', side_effect=[b'previous', b'expected']),
+            patch('time.sleep') as sleep,
+        ):
+            latest.verify_latest(destination, target, b'expected', b'previous')
+        sleep.assert_called_once_with(1)
+
+        with patch.object(destination, 'request', return_value=b'unexpected'), patch('time.sleep') as sleep:
+            with self.assertRaisesRegex(AssertionError, 'amd64:latest'):
+                latest.verify_latest(destination, target, b'expected', b'previous')
+        sleep.assert_not_called()
+
+    def test_latest_readback_stops_after_bounded_retries(self):
+        target = IMAGE + '-amd64'
+        destination = self.destinations[target]
+        with patch.object(destination, 'request', return_value=None) as read, patch('time.sleep') as sleep:
+            with self.assertRaisesRegex(AssertionError, 'amd64:latest'):
+                latest.verify_latest(destination, target, b'expected', None)
+        self.assertEqual(read.call_count, 6)
+        self.assertEqual(sum(call.args[0] for call in sleep.call_args_list), 30)
+
     def test_skopeo_transfers_all_layers_and_proofs_without_credentials_in_arguments(self):
         with patch('latest.subprocess.run') as run:
             latest.copy_image(IMAGE + '@sha256:fixture', IMAGE + '-arm64:latest')
