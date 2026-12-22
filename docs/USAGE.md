@@ -39,7 +39,7 @@ max_result_bytes = 65536
 - `strategy = "standard"` 按端口选择应用握手，HTTPS 端口同时尝试 DoH。默认 `adaptive` 首轮结合端口线索、Banner、TLS 和 HTTP(S)，然后每轮为每个仍待确认的 TCP 端点尝试一个候选。确认具体服务后停止普通回退，HTTPS 可继续做 DoH 细分。`exhaustive` 会批量执行全部自动候选。
 - 465、990、993、995 和 8883 分别使用 SMTPS、FTPS、IMAPS、POP3S 和 MQTTS
   应用握手，不会只识别成通用 TLS；非标准端口确认存在 TLS 后会优先尝试这些安全协议。
-- `max_probes_per_endpoint` 限制 `adaptive` 模式每个端点的探测数，默认 38，可覆盖全部候选。`target_timeout_seconds` 默认为 10 秒。`confidence_threshold` 控制写入 `service` 字段所需的最低置信度。阶段超时时，已确认结果仍会上报，受影响的其余端点显示「识别未完成」。
+- `max_probes_per_endpoint` 限制 `standard` 模式及显式协议清单（`required_services`）的每端点探测预算，默认 38；`adaptive` 与 `exhaustive` 不受此上限限制（由候选协议集合、早期置信停止和阶段超时约束）。`target_timeout_seconds` 默认为 10 秒。`confidence_threshold` 控制写入 `service` 字段所需的最低置信度。阶段超时时，已确认结果仍会上报，受影响的其余端点显示「识别未完成」。
 - service observation 只保留最终服务关联的应用握手；应用模块已经包含 TLS 时不重复保存，
   HTTPS 则额外关联一份独立 TLS 握手。未识别端点不保存全部失败详情。
 - 上传批次同时限制为最多 500 条 observation 和最多 8 MiB JSON，避免少量大握手产生超大请求。
@@ -53,7 +53,7 @@ max_result_bytes = 65536
 
 Modbus 改由 zgrab2 执行后会遵守其 blocklist；旧版原生 Modbus 不受该列表约束。镜像包含上游默认列表，其中屏蔽 RFC 1918 私有地址，因此内网节点需要部署方按实际授权配置 zgrab2 blocklist。被阻止的目标不会识别为 Modbus，扫描器会记录 `ModbusTargetsBlocklisted` 警告。
 
-TCP 默认省略或留空 `scan_plan.required_services`，使用常规自动识别策略。非空列表可指定探测范围。`service_probe_options` 可提供 TLS 服务名、DoH 单一路径、额外公开 CA、Modbus Unit ID、S7 TSAP 和 MQTT 版本。TLS 默认验证证书并固定连接目标 IP。非标准端口的覆盖取决于探测预算和超时。HTTPS 成功后会在剩余预算内细分 DoH，合法 RFB 问候也可直接确认非标准端口的 VNC。
+TCP 默认省略或留空 `scan_plan.required_services`，使用常规自动识别策略。非空列表可指定探测范围。`service_probe_options` 可提供 TLS 服务名、DoH 单一路径、额外公开 CA、Modbus Unit ID、S7 TSAP 和 MQTT 版本。TLS 默认验证证书并固定连接目标 IP。非标准端口的覆盖取决于识别策略和超时。`adaptive` 模式下 HTTPS 成功后会继续细分 DoH，合法 RFB 问候也可直接确认非标准端口的 VNC。
 
 UDP 使用 plan v2 的 `udp_inventory`，无需 masscan 命中。无有效响应不判定开放或关闭。当前每任务仅一种传输，不支持 UDP 域名后续任务。旧版本的 `udp_passive` 被动接收模式已移除，节点不再声明 `opcua_pubsub` / `enip_io` 协议能力。[UDP 协议范围](UDP_DETECTION.md#协议范围)
 

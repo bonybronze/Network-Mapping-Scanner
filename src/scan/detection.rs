@@ -355,7 +355,6 @@ pub(crate) fn initial_attempts(
                     {
                         probes.push(probe);
                     }
-                    probes.truncate(budget);
                     probes
                 }
                 ServiceDetectionStrategy::Exhaustive => {
@@ -402,14 +401,6 @@ pub(crate) fn fallback_attempts(
     }
     let confident = confident_endpoints(evidence, config);
     let completed: HashSet<_> = completed.iter().cloned().collect();
-    let counts = completed
-        .iter()
-        .fold(HashMap::new(), |mut counts, attempt| {
-            *counts
-                .entry((attempt.ip.clone(), attempt.port))
-                .or_insert(0usize) += 1;
-            counts
-        });
     let mut attempts = Vec::new();
     for (ip, port) in unique_tcp_endpoints(open_ports) {
         // When every initial probe failed at the TCP connect stage, further
@@ -435,11 +426,8 @@ pub(crate) fn fallback_attempts(
         if confident.contains(&(ip.clone(), port)) && !refine_https {
             continue;
         }
-        if counts.get(&(ip.clone(), port)).copied().unwrap_or(0) >= config.max_probes_per_endpoint {
-            continue;
-        }
-        // Banner already covers server-first text protocols well, so spend the
-        // bounded fallback budget on binary/client-first protocols first.
+        // Banner already covers server-first text protocols well, so spend
+        // fallback rounds on binary/client-first protocols first.
         let tls_succeeded = summary.is_some_and(|summary| summary.tls_succeeded);
         let preferred: &[ProbeKind] = if tls_succeeded {
             &ProbeKind::ADAPTIVE_TLS_FALLBACK
@@ -878,7 +866,7 @@ mod tests {
     }
 
     #[test]
-    fn tcp_service_filter_keeps_adaptive_order_and_budget() {
+    fn tcp_service_filter_keeps_adaptive_order_without_probe_cap() {
         let config = ServiceDetectionConfig {
             allowed_tcp_services: vec!["https".into(), "http".into()],
             max_probes_per_endpoint: 1,
@@ -886,8 +874,16 @@ mod tests {
         };
         let attempts = initial_attempts(&[port(443), port(9999)], &config);
         assert_eq!(
-            attempts.iter().map(|item| item.probe).collect::<Vec<_>>(),
-            [ProbeKind::Https, ProbeKind::Http]
+            attempts
+                .iter()
+                .map(|item| (item.port, item.probe))
+                .collect::<Vec<_>>(),
+            [
+                (443, ProbeKind::Https),
+                (443, ProbeKind::Http),
+                (9999, ProbeKind::Http),
+                (9999, ProbeKind::Https),
+            ]
         );
     }
 
@@ -1051,10 +1047,10 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_strategy_schedules_bounded_initial_and_fallback_probes() {
+    fn adaptive_strategy_schedules_initial_and_fallback_probes_without_probe_cap() {
         let config = ServiceDetectionConfig {
             strategy: ServiceDetectionStrategy::Adaptive,
-            max_probes_per_endpoint: 7,
+            max_probes_per_endpoint: 1,
             ..ServiceDetectionConfig::default()
         };
         let initial = initial_attempts(&[port(9000)], &config);
@@ -1070,12 +1066,17 @@ mod tests {
             assert_eq!(next[0].probe, expected);
             attempted.extend(next);
         }
-        assert!(fallback_attempts(&[port(9000)], &attempted, &[], &config).is_empty());
+        let next = fallback_attempts(&[port(9000)], &attempted, &[], &config);
+        assert_eq!(next.len(), 1);
+        assert!(!attempted.contains(&next[0]));
     }
 
     #[test]
     fn automatic_detection_covers_every_module_on_its_standard_port_without_selection() {
-        let config = ServiceDetectionConfig::default();
+        let config = ServiceDetectionConfig {
+            max_probes_per_endpoint: 1,
+            ..ServiceDetectionConfig::default()
+        };
         assert!(config.required_services.is_empty());
         for probe in ProbeKind::ALL {
             let attempts = initial_attempts(&[port(probe.default_port())], &config);
@@ -1084,13 +1085,15 @@ mod tests {
                 "missing {}",
                 probe.name()
             );
-            assert!(attempts.len() <= config.max_probes_per_endpoint);
         }
     }
 
     #[test]
     fn adaptive_detection_can_try_every_protocol_once_on_a_custom_port() {
-        let config = ServiceDetectionConfig::default();
+        let config = ServiceDetectionConfig {
+            max_probes_per_endpoint: 1,
+            ..ServiceDetectionConfig::default()
+        };
         let endpoints = [port(11433)];
         let mut attempted = initial_attempts(&endpoints, &config);
         loop {
@@ -1102,7 +1105,7 @@ mod tests {
             assert!(!attempted.contains(&next[0]));
             attempted.extend(next);
         }
-        assert_eq!(attempted.len(), config.max_probes_per_endpoint);
+        assert_eq!(attempted.len(), ProbeKind::ALL.len());
         assert_eq!(
             attempted
                 .into_iter()
@@ -1113,9 +1116,12 @@ mod tests {
     }
 
     #[test]
-    fn automatic_https_on_nonstandard_port_is_refined_to_doh_within_budget() {
+    fn automatic_https_on_nonstandard_port_is_refined_to_doh_without_probe_cap() {
         let ports = [port(10443)];
-        let config = ServiceDetectionConfig::default();
+        let config = ServiceDetectionConfig {
+            max_probes_per_endpoint: 1,
+            ..ServiceDetectionConfig::default()
+        };
         let initial = initial_attempts(&ports, &config);
         let mut evidence = vec![evidence("https", 10443, "success", None)];
         let fallback = fallback_attempts(&ports, &initial, &evidence, &config);
@@ -1129,11 +1135,6 @@ mod tests {
         let mut completed = initial;
         completed.extend(fallback);
         assert!(fallback_attempts(&ports, &completed, &evidence, &config).is_empty());
-        let exhausted = ServiceDetectionConfig {
-            max_probes_per_endpoint: 4,
-            ..config
-        };
-        assert!(fallback_attempts(&ports, &completed[..4], &evidence[..1], &exhausted).is_empty());
     }
 
     #[test]
