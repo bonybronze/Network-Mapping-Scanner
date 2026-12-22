@@ -10,6 +10,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -99,6 +100,17 @@ def copy_image(source, destination):
                     'docker://' + source, 'docker://' + destination], check=True, timeout=600)
 
 
+def verify_latest(destination, target, expected, previous):
+    # A successful copy can briefly be followed by a missing or stale tag read.
+    current = destination.request('manifests', 'latest', missing_ok=True)
+    for delay in (1, 2, 4, 8, 15):
+        if current == expected or (current is not None and current != previous):
+            break
+        time.sleep(delay)
+        current = destination.request('manifests', 'latest', missing_ok=True)
+    assert current == expected, f'Alias read-back mismatch for {target}:latest'
+
+
 def promote(registry, image, version, revision, dry_run=False, registry_factory=Registry, copier=copy_image):
     wanted = stable_version(version)
     raw = registry.request('manifests', 'v' + version)
@@ -139,7 +151,7 @@ def promote(registry, image, version, revision, dry_run=False, registry_factory=
             registry.request('manifests', source_digest, data=content)
             copier(image + '@' + source_digest, target + ':latest')
         if not dry_run:
-            assert destinations[target].request('manifests', 'latest') == content, 'Alias read-back mismatch'
+            verify_latest(destinations[target], target, content, existing[target])
             inspect_index(destinations[target], content, image, {target.rsplit('-', 1)[1]})
         lines.append(f'{target}:latest -> {digest(content)}')
     report = ('Dry run: ' if dry_run else 'Published: ') + '\n'.join(lines) + '\n'
