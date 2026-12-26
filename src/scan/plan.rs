@@ -6,6 +6,9 @@ use crate::types::{DnsConfig, NucleiConfig, ServiceDetectionConfig};
 pub(crate) const SCAN_PLAN_VERSION: u16 = 1;
 const TRANSPORT_PLAN_VERSION: u16 = 3;
 pub(crate) const UDP_RANGE_PLAN_VERSION: u16 = 4;
+pub(crate) const DOMAIN_PROBE_PLAN_VERSION: u16 = 5;
+const MAX_DOMAIN_PROBE_TARGETS: usize = 500;
+const MAX_DOMAIN_PROBE_PORTS: usize = 32;
 const LEGACY_TCP_SERVICES: [&str; 10] = [
     "dns", "vnc", "dot", "doh", "modbus", "enip", "s7", "opcua", "mqtt", "mqtts",
 ];
@@ -64,9 +67,29 @@ pub(crate) struct ScanPlan {
     /// Optional EDNS Client Subnets (<= 8 CIDRs) for multi-view DNS CDN probing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) dns_client_subnets: Vec<String>,
+    /// Explicit `(domain, ip, ports, schemes)` bindings for `domain_probe` plans.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) domain_probe_targets: Vec<DomainProbeTarget>,
     pub(crate) version: u16,
     pub(crate) profile: String,
     pub(crate) stages: Vec<ScanStageSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct DomainProbeTarget {
+    pub(crate) domain: String,
+    pub(crate) ip: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) fallback_ips: Vec<String>,
+    pub(crate) ports: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) schemes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sni: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) cname_chain: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
@@ -100,6 +123,7 @@ pub(crate) enum ScanStageKind {
     ServiceDetection,
     DnsLookup,
     VulnerabilityDetection,
+    DomainProbe,
 }
 
 impl ScanStageKind {
@@ -109,6 +133,7 @@ impl ScanStageKind {
             Self::ServiceDetection => "service_detection",
             Self::DnsLookup => "dns_lookup",
             Self::VulnerabilityDetection => "vulnerability_detection",
+            Self::DomainProbe => "domain_probe",
         }
     }
 }
@@ -119,6 +144,7 @@ pub(crate) struct ScanCapabilities {
     pub(crate) profiles: Vec<&'static str>,
     pub(crate) stages: Vec<&'static str>,
     pub(crate) explicit_dns_resolvers: bool,
+    pub(crate) http_sni_host: bool,
     pub(crate) max_service_probes: usize,
     pub(crate) max_supported_service_probes: usize,
     pub(crate) service_protocols: Vec<&'static str>,
@@ -133,8 +159,8 @@ impl ScanCapabilities {
         let mut profiles = vec!["legacy", "port_only"];
         let mut stages = vec!["port_discovery"];
         if service.enabled {
-            profiles.extend(["service_inventory", "udp_inventory"]);
-            stages.push("service_detection");
+            profiles.extend(["service_inventory", "udp_inventory", "domain_probe"]);
+            stages.extend(["service_detection", "domain_probe"]);
         }
         if dns.enabled {
             profiles.extend(["dns_records", "dns_cdn_probe", "dns_ports", "dns_full"]);
@@ -142,6 +168,9 @@ impl ScanCapabilities {
         }
         if nuclei.enabled {
             profiles.push("vulnerability_scan");
+            if service.enabled {
+                profiles.push("full_scan");
+            }
             stages.push("vulnerability_detection");
         }
         Self {
@@ -150,10 +179,12 @@ impl ScanCapabilities {
                 2,
                 TRANSPORT_PLAN_VERSION,
                 UDP_RANGE_PLAN_VERSION,
+                DOMAIN_PROBE_PLAN_VERSION,
             ],
             profiles,
             stages,
             explicit_dns_resolvers: dns.enabled,
+            http_sni_host: service.enabled,
             max_supported_service_probes: super::MAX_SERVICE_PROBES,
             max_service_probes: if service.enabled {
                 service.max_probes_per_endpoint
@@ -199,6 +230,7 @@ impl ScanPlan {
             udp_inventory: None,
             web_content: None,
             dns_client_subnets: Vec::new(),
+            domain_probe_targets: Vec::new(),
             version: SCAN_PLAN_VERSION,
             profile: "legacy".into(),
             stages,
@@ -209,23 +241,89 @@ impl ScanPlan {
         self.service_probe_options
             .validate()
             .map_err(ScannerError::Scan)?;
-        if self.version == TRANSPORT_PLAN_VERSION
-            || (self.version == UDP_RANGE_PLAN_VERSION && self.profile == "service_inventory")
+        if self.profile == "domain_probe" {
+            if self.version != DOMAIN_PROBE_PLAN_VERSION
+                || self.stages.as_slice()
+                    != [ScanStageSpec {
+                        kind: ScanStageKind::DomainProbe,
+                        required: true,
+                    }]
+                || self.domain_probe_targets.is_empty()
+                || self.domain_probe_targets.len() > MAX_DOMAIN_PROBE_TARGETS
+            {
+                return Err(ScannerError::Scan("invalid domain_probe scan plan".into()));
+            }
+            for target in &self.domain_probe_targets {
+                if !crate::types::is_valid_domain_probe_name(&target.domain)
+                    || target.ip.parse::<std::net::IpAddr>().is_err()
+                    || target.fallback_ips.len() > 8
+                    || target
+                        .fallback_ips
+                        .iter()
+                        .any(|ip| ip.parse::<std::net::IpAddr>().is_err())
+                    || target.ports.is_empty()
+                    || target.ports.len() > MAX_DOMAIN_PROBE_PORTS
+                    || target.ports.contains(&0)
+                    || target
+                        .sni
+                        .as_deref()
+                        .is_some_and(|sni| !crate::types::is_valid_domain_probe_name(sni))
+                {
+                    return Err(ScannerError::Scan(
+                        "domain_probe plan contains an invalid target".into(),
+                    ));
+                }
+            }
+            return Ok(());
+        }
+        if !self.domain_probe_targets.is_empty()
+            || self
+                .stages
+                .iter()
+                .any(|s| s.kind == ScanStageKind::DomainProbe)
         {
-            let valid_stages = matches!(
-                self.stages.as_slice(),
-                [
-                    ScanStageSpec {
-                        kind: ScanStageKind::PortDiscovery,
-                        required: true
-                    },
-                    ScanStageSpec {
-                        kind: ScanStageKind::ServiceDetection,
-                        required: true
-                    },
-                ]
-            );
-            if self.profile != "service_inventory"
+            return Err(ScannerError::Scan(
+                "domain_probe targets require the domain_probe profile".into(),
+            ));
+        }
+        if self.version == TRANSPORT_PLAN_VERSION
+            || (self.version == UDP_RANGE_PLAN_VERSION
+                && matches!(self.profile.as_str(), "service_inventory" | "full_scan"))
+        {
+            let valid_stages = match self.profile.as_str() {
+                "service_inventory" => matches!(
+                    self.stages.as_slice(),
+                    [
+                        ScanStageSpec {
+                            kind: ScanStageKind::PortDiscovery,
+                            required: true
+                        },
+                        ScanStageSpec {
+                            kind: ScanStageKind::ServiceDetection,
+                            required: true
+                        },
+                    ]
+                ),
+                "full_scan" => matches!(
+                    self.stages.as_slice(),
+                    [
+                        ScanStageSpec {
+                            kind: ScanStageKind::PortDiscovery,
+                            required: true
+                        },
+                        ScanStageSpec {
+                            kind: ScanStageKind::ServiceDetection,
+                            required: true
+                        },
+                        ScanStageSpec {
+                            kind: ScanStageKind::VulnerabilityDetection,
+                            required: true
+                        },
+                    ]
+                ),
+                _ => false,
+            };
+            if !matches!(self.profile.as_str(), "service_inventory" | "full_scan")
                 || !valid_stages
                 || (self.version == UDP_RANGE_PLAN_VERSION && self.udp_inventory.is_none())
                 || (self.udp_inventory.is_none() && self.tcp_services.is_empty())
@@ -311,7 +409,8 @@ impl ScanPlan {
             || self.required_services.iter().any(|service| {
                 let service = service.as_str();
                 !(LEGACY_TCP_SERVICES.contains(&service)
-                    || (self.profile == "service_inventory" && inventory_only.contains(&service)))
+                    || (matches!(self.profile.as_str(), "service_inventory" | "full_scan")
+                        && inventory_only.contains(&service)))
             })
             || (!self.required_services.is_empty()
                 && !self
@@ -335,6 +434,7 @@ impl ScanPlan {
                 | "port_only"
                 | "service_inventory"
                 | "vulnerability_scan"
+                | "full_scan"
                 | "dns_records"
                 | "dns_cdn_probe"
                 | "dns_ports"
@@ -415,6 +515,18 @@ impl ScanPlan {
             {
                 return Err(ScannerError::Scan(
                     "vulnerability_scan requires port discovery, optional service detection, and required vulnerability detection".into(),
+                ));
+            }
+            "full_scan"
+                if self.stages.len() != 3
+                    || self.stages[0].kind != ScanStageKind::PortDiscovery
+                    || self.stages[1].kind != ScanStageKind::ServiceDetection
+                    || !self.stages[1].required
+                    || self.stages[2].kind != ScanStageKind::VulnerabilityDetection
+                    || !self.stages[2].required =>
+            {
+                return Err(ScannerError::Scan(
+                    "full_scan requires port discovery, required service detection, and required vulnerability detection".into(),
                 ));
             }
             "dns_records" | "dns_cdn_probe"
@@ -553,6 +665,7 @@ mod tests {
             required_services: Vec::new(),
             web_content: None,
             dns_client_subnets: Vec::new(),
+            domain_probe_targets: Vec::new(),
             version: 2,
             profile: "port_only".into(),
             stages: vec![],
@@ -632,5 +745,104 @@ mod tests {
                 .stages
                 .contains(&"vulnerability_detection")
         );
+        assert!(!vulnerability_capabilities.profiles.contains(&"full_scan"));
+
+        let full_capabilities =
+            ScanCapabilities::from_config(&service, &DnsConfig::default(), &nuclei);
+        assert!(full_capabilities.profiles.contains(&"full_scan"));
+        assert!(full_capabilities.profiles.contains(&"vulnerability_scan"));
+        assert!(full_capabilities.profiles.contains(&"service_inventory"));
+    }
+
+    #[test]
+    fn validates_full_scan_and_mixed_transport_full_scan_plans() {
+        let mut plan: ScanPlan = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "profile": "full_scan",
+            "stages": [
+                {"type": "port_discovery", "required": true},
+                {"type": "service_detection", "required": true},
+                {"type": "vulnerability_detection", "required": true}
+            ]
+        }))
+        .unwrap();
+        assert!(plan.validate().is_ok());
+        plan.stages[1].required = false;
+        assert!(plan.validate().is_err());
+
+        let mixed: ScanPlan = serde_json::from_value(serde_json::json!({
+            "version": 4,
+            "profile": "full_scan",
+            "tcp_services": ["http", "https"],
+            "required_services": ["dns_udp"],
+            "udp_inventory": {"ports": "53", "skip_open_tcp": true},
+            "stages": [
+                {"type": "port_discovery", "required": true},
+                {"type": "service_detection", "required": true},
+                {"type": "vulnerability_detection", "required": true}
+            ]
+        }))
+        .unwrap();
+        assert!(mixed.validate().is_ok());
+    }
+
+    #[test]
+    fn validates_domain_probe_v5_plan_and_capabilities() {
+        let service = ServiceDetectionConfig {
+            enabled: true,
+            ..ServiceDetectionConfig::default()
+        };
+        let caps = ScanCapabilities::from_config(
+            &service,
+            &DnsConfig::default(),
+            &NucleiConfig::default(),
+        );
+        assert!(caps.profiles.contains(&"domain_probe"));
+        assert!(caps.stages.contains(&"domain_probe"));
+        assert!(caps.plan_versions.contains(&DOMAIN_PROBE_PLAN_VERSION));
+        assert!(caps.http_sni_host);
+
+        let valid: ScanPlan = serde_json::from_value(serde_json::json!({
+            "version": 5,
+            "profile": "domain_probe",
+            "domain_probe_targets": [{
+                "domain": "app.example.com",
+                "ip": "203.0.113.10",
+                "fallback_ips": ["203.0.113.11"],
+                "ports": [80, 443],
+                "schemes": ["http", "https"],
+                "sni": "app.example.com"
+            }],
+            "stages": [{"type": "domain_probe", "required": true}]
+        }))
+        .unwrap();
+        assert!(valid.validate().is_ok());
+
+        let mut invalid = valid.clone();
+        invalid.domain_probe_targets.clear();
+        assert!(invalid.validate().is_err());
+
+        let mut wrong_version = valid.clone();
+        wrong_version.version = 1;
+        assert!(wrong_version.validate().is_err());
+
+        for bad in [
+            " app.example.com",
+            "app.example.com ",
+            "app.example.com\n",
+            "app.example.com\r",
+            "app.example.com\0",
+        ] {
+            let mut bad_domain = valid.clone();
+            bad_domain.domain_probe_targets[0].domain = bad.into();
+            assert!(
+                bad_domain.validate().is_err(),
+                "domain {bad:?} must be rejected"
+            );
+
+            let mut bad_sni = valid.clone();
+            bad_sni.domain_probe_targets[0].sni = Some(bad.into());
+            assert!(bad_sni.validate().is_err(), "sni {bad:?} must be rejected");
+        }
     }
 }
